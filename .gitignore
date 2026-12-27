@@ -1,0 +1,22 @@
+# Local Python and PyInstaller output
+__pycache__/
+*.py[cod]
+.venv/
+.builddeps/
+build/
+dist/
+release/
+*.exe
+*.log
+
+# Local design experiments and screenshots
+/designs/
+/*.png
+/mapwave.html
+
+# User data
+*.sqlite*
+*.osz
+*.part
+*.subset
+.env

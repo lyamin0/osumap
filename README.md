@@ -1,0 +1,63 @@
+<h1 align="center"><img src="assets/mark.svg" width="38" height="38" align="absmiddle" alt=""> osumap</h1>
+
+<p align="center">Pick individual difficulties or build a batch of beatmaps for osu!stable.</p>
+
+<p align="center">
+  <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe"><img src="docs/install.svg" height="44" alt="Install for Windows"></a>&nbsp;
+  <a href="README.ru.md"><img src="docs/ru.svg" height="44" alt="Русский"></a>
+</p>
+
+<p align="center"><sub>Windows x64 &nbsp; · &nbsp; Portable EXE &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases">All releases</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/issues">Report an issue</a></sub></p>
+
+![Browse with three selected sets and the import panel](docs/selection.png)
+
+## Get started
+
+1. [Download osumap.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe) and run it. The portable build includes Python. You need **osu!stable** installed on Windows.
+2. Let osumap scan your Songs folder. If it cannot find the game, go to **Browse → Filters → osu! folder** and select the folder containing `osu!.exe`.
+3. Click **↓** beside a map to import it in the background. To pick several difficulties, select a row and click its title in **Selected**. Press **Download and import** when ready.
+
+**Want exactly 100 maps?** Choose **Quantity**, enter `100` and start the import. osumap keeps your picks and fills the remaining slots from matching sets. With **Most played**, it takes the most popular available sets first. Installed sets are skipped even when you turn off **Hide installed**.
+
+## Find your next map
+
+| In Browse | In Farm |
+| --- | --- |
+| [![Browse filters and most-played results](docs/browse.png)](docs/browse.png) | [![Farm with PP, stars, BPM and length filters](docs/farm.png)](docs/farm.png) |
+| Filter by mode, status, stars, BPM and length. Click a star rating for AR, OD, CS and max combo. | Compare osu!standard difficulties by mods, length and estimated PP. Click **PP 99%** to reverse the sort order. |
+
+Enter length as `1:30` or `90` seconds. PP values are estimates for a 99% full combo. Browse uses no mods. Farm uses the mods shown in each row.
+
+## Downloads and storage
+
+- **Quick import** keeps the list open. It includes the clicked difficulty and any others already selected from the same set.
+- **Queue** shows progress, speed and time remaining. Pause, cancel all, or retry failed downloads. **History** stores up to 5,000 import records.
+- **Video** is off by default. The mirror supplies a full set, then osumap keeps the selected difficulties and shared resources for import.
+- **Local files** live in `%USERPROFILE%\Downloads\osumap` during import. osumap removes the archive once extraction into Songs is verified. Queue and history are stored in `%LOCALAPPDATA%\osumap\queue.sqlite`.
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+Use Python 3.13 on Windows x64. Open PowerShell in the project root.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe osumap.py
+```
+
+Close the app and run the following command to build `dist\osumap.exe`.
+
+```powershell
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm osumap.spec
+```
+
+</details>
+
+## Credits
+
+Catalogue · [osu.direct](https://osu.direct/) &nbsp; / &nbsp; Farm data · [osu-pps](https://github.com/grumd/osu-pps) &nbsp; / &nbsp; Beatmaps and covers · [osu!](https://osu.ppy.sh/) &nbsp; / &nbsp; Archives · [Sayobot](https://sayobot.cn/)
+
+[Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py) · [Inter](Inter-OFL.txt) · [Manrope](OFL.txt)
+
+An independent community project. Also by the author — [osurender](https://github.com/lyamin0/osu-render).

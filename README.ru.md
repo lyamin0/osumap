@@ -1,0 +1,63 @@
+<h1 align="center"><img src="assets/mark.svg" width="38" height="38" align="absmiddle" alt=""> osumap</h1>
+
+<p align="center">Выбирайте отдельные сложности или целую подборку карт для osu!stable.</p>
+
+<p align="center">
+  <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe"><img src="docs/install-ru.svg" height="44" alt="Установить для Windows"></a>&nbsp;
+  <a href="README.md"><img src="docs/en.svg" height="44" alt="English"></a>
+</p>
+
+<p align="center"><sub>Windows x64 &nbsp; · &nbsp; Портативный EXE &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases">Все версии</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/issues">Сообщить об ошибке</a></sub></p>
+
+![Подборка с тремя выбранными наборами и панелью импорта](docs/selection-ru.png)
+
+## Первый запуск
+
+1. [Скачайте osumap.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe) и запустите его. Понадобится **osu!stable** для Windows. Python уже входит в сборку. Чтобы включить русский язык, нажмите **RU** в правом верхнем углу.
+2. Дождитесь проверки папки Songs. Если приложение не нашло игру, откройте **Подборка → Фильтры → Папка osu!** и укажите папку с `osu!.exe`.
+3. Нажмите **↓** в строке карты для быстрого импорта. Чтобы выбрать несколько сложностей, отметьте карту и нажмите на её название в панели **Выбранные**. Затем нажмите **Скачать и импортировать**.
+
+**Нужно ровно 100 карт?** Нажмите **Количество**, введите `100` и запустите импорт. osumap сохранит ваш выбор и доберёт остальные наборы по фильтрам. При сортировке **Больше игр** в подборку сначала попадут самые популярные карты. Установленные наборы пропускаются, даже если снять галочку **Скрыть установленные**.
+
+## Поиск карт
+
+| Подборка | Фарм |
+| --- | --- |
+| [![Фильтры и сортировка по числу игр](docs/browse-ru.png)](docs/browse-ru.png) | [![Фарм с фильтрами по PP, звёздам, BPM и длине](docs/farm-ru.png)](docs/farm-ru.png) |
+| Выберите режим, статусы, звёзды, BPM и длину. Нажмите на звёзды в строке карты, чтобы увидеть AR, OD, CS и максимальное комбо. | Сравнивайте сложности osu!standard по модам, длине и оценке PP. Нажимайте на **PP 99%**, чтобы менять порядок сортировки. |
+
+Длительность можно ввести как `1:30` или `90` секунд. Приложение оценивает PP за полное комбо с точностью 99%. В подборке расчёт идёт без модов, в фарме учитываются моды из строки карты.
+
+## Загрузки и хранение
+
+- **Быстрый импорт** оставляет список открытым. В игру попадут сложность из строки и остальные сложности, которые вы уже отметили в этом наборе.
+- **Очередь** показывает прогресс, скорость и оставшееся время. Можно поставить загрузки на паузу, отменить всё или повторить неудачные попытки. В **Истории** хранится до 5 000 записей.
+- **Видео** по умолчанию отключено. Зеркало отдаёт набор целиком. Перед импортом osumap оставляет выбранные сложности и общие ресурсы песни.
+- **Временные архивы** хранятся в `%USERPROFILE%\Downloads\osumap`. После проверки распакованных файлов в Songs приложение удаляет архив. Очередь и история хранятся в `%LOCALAPPDATA%\osumap\queue.sqlite`.
+
+<details>
+<summary><strong>Сборка из исходников</strong></summary>
+
+Откройте PowerShell в корне проекта. Нужен Python 3.13 для Windows x64.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe osumap.py
+```
+
+Чтобы собрать портативный файл `dist\osumap.exe`, закройте приложение и выполните команду.
+
+```powershell
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm osumap.spec
+```
+
+</details>
+
+## Источники и инструменты
+
+Каталог · [osu.direct](https://osu.direct/) &nbsp; / &nbsp; Рейтинг · [osu-pps](https://github.com/grumd/osu-pps) &nbsp; / &nbsp; Карты и обложки · [osu!](https://osu.ppy.sh/) &nbsp; / &nbsp; Архивы · [Sayobot](https://sayobot.cn/)
+
+[Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py) · [Inter](Inter-OFL.txt) · [Manrope](OFL.txt)
+
+Независимый проект сообщества. Ещё один проект автора — [osurender](https://github.com/lyamin0/osu-render).
