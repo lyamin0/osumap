@@ -12,17 +12,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe"><img src="docs/install-ru.svg" height="44" alt="Установить для Windows"></a>&nbsp;
+  <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap-Setup.exe"><img src="docs/install-ru.svg" height="44" alt="Установить для Windows"></a>&nbsp;
   <a href="README.md"><img src="docs/en.svg" height="44" alt="English"></a>
 </p>
 
-<p align="center"><sub>Windows x64 &nbsp; · &nbsp; Портативный EXE &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases">Все версии</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/issues">Сообщить об ошибке</a></sub></p>
+<p align="center"><sub>Windows x64 &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe">Портативный EXE</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases">Все версии</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/issues">Сообщить об ошибке</a></sub></p>
 
 ![Подборка с тремя выбранными наборами и панелью импорта](docs/selection-ru.png)
 
 ## Первый запуск
 
-1. [Скачайте osumap.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe) и запустите его. Понадобится **osu!stable** для Windows. Python уже входит в сборку. Чтобы включить русский язык, нажмите **RU** в правом верхнем углу.
+1. [Скачайте osumap-Setup.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap-Setup.exe) и выберите папку установки. Мастер предложит создать ярлык на рабочем столе. Понадобится **osu!stable** для Windows. Python уже входит в сборку. Чтобы включить русский язык, нажмите **RU** в правом верхнем углу.
 2. Дождитесь проверки папки Songs. Если приложение не нашло игру, откройте **Подборка → Фильтры → Папка osu!** и укажите папку с `osu!.exe`.
 3. Нажмите **↓** в строке карты для быстрого импорта. Чтобы выбрать несколько сложностей, отметьте карту и нажмите на её название в панели **Выбранные**. Затем нажмите **Скачать и импортировать**.
 
@@ -60,6 +60,8 @@ python -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm osumap.spec
 ```
+
+Для сборки установщика откройте `osumap.iss` в Inno Setup 7 и выберите **Build → Compile**. Установщик появится в `release\osumap-Setup.exe`.
 
 </details>
 

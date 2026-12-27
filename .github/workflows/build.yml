@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -41,3 +42,43 @@ jobs:
               path = Path(name)
               if archive.extract(str(path)) != path.read_bytes():
                   raise SystemExit(f'Incorrect packaged file: {path}')
+      - name: Build per-user Windows installer
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'inno.exe'
+          $tools = Join-Path $env:RUNNER_TEMP 'inno-tools'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') { throw 'Inno Setup hash mismatch' }
+          $p = Start-Process $setup -Wait -PassThru -WindowStyle Hidden -ArgumentList @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',('/DIR="'+$tools+'"'))
+          if ($p.ExitCode) { throw 'Inno Setup extraction failed' }
+          & "$tools\ISCC.exe" /Q osumap.iss
+          if ($LASTEXITCODE) { throw 'Installer build failed' }
+          Get-FileHash dist/osumap.exe,release/osumap-Setup.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: windows
+          path: |
+            dist/osumap.exe
+            release/osumap-Setup.exe
+          retention-days: 2
+
+  release:
+    needs: windows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Publish installer and portable EXE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum release/osumap-Setup.exe dist/osumap.exe > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "osumap $GITHUB_REF_NAME · Windows x64" \
+            --notes "Run **osumap-Setup.exe** for the installation wizard, or **osumap.exe** for the portable version. Both builds are unsigned." \
+            release/osumap-Setup.exe dist/osumap.exe SHA256SUMS.txt

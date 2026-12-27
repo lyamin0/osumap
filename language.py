@@ -3,7 +3,9 @@ from PySide6.QtCore import QSettings
 ENGLISH = QSettings("osumap","Desktop").value("language","en") == "en"
 TEXT = {
     "Моды":"Mods","Проходы":"Passes","Сортировать по PP":"Sort by PP",
-    "Нет подходящих карт.":"No matching maps.",
+    "Ничего не найдено":"No results found",
+    "Время ожидания истекло.":"Request timed out.",
+    "Нет новых совпадений. Измените фильтры или загрузите ещё.":"No new matches. Adjust filters or load more.",
     "Пресеты":"Presets","Стримы":"Streams","Джампы":"Jumps","Фарм PP":"PP farm",
     "Тренировка аима":"Aim practice","Разминка":"Warm-up","С видео":"Include video",
     "игр":"plays","дн.":"days","Карта / исполнитель":"Map / artist",

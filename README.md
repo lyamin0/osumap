@@ -12,17 +12,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe"><img src="docs/install.svg" height="44" alt="Install for Windows"></a>&nbsp;
+  <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap-Setup.exe"><img src="docs/install.svg" height="44" alt="Install for Windows"></a>&nbsp;
   <a href="README.ru.md"><img src="docs/ru.svg" height="44" alt="Русский"></a>
 </p>
 
-<p align="center"><sub>Windows x64 &nbsp; · &nbsp; Portable EXE &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases">All releases</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/issues">Report an issue</a></sub></p>
+<p align="center"><sub>Windows x64 &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe">Portable EXE</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/releases">All releases</a> &nbsp; · &nbsp; <a href="https://github.com/lyamin0/osumap/issues">Report an issue</a></sub></p>
 
 ![Browse with three selected sets and the import panel](docs/selection.png)
 
 ## Get started
 
-1. [Download osumap.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe) and run it. The portable build includes Python. You need **osu!stable** installed on Windows.
+1. [Download osumap-Setup.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap-Setup.exe) and choose an installation folder. The wizard offers a desktop shortcut. Python is included. You need **osu!stable** installed on Windows.
 2. Let osumap scan your Songs folder. If it cannot find the game, go to **Browse → Filters → osu! folder** and select the folder containing `osu!.exe`.
 3. Click **↓** beside a map to import it in the background. To pick several difficulties, select a row and click its title in **Selected**. Press **Download and import** when ready.
 
@@ -60,6 +60,8 @@ Close the app and run the following command to build `dist\osumap.exe`.
 ```powershell
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm osumap.spec
 ```
+
+With Inno Setup 7 installed, open `osumap.iss` in the compiler and choose **Build → Compile**. The Windows installer is written to `release\osumap-Setup.exe`.
 
 </details>
 

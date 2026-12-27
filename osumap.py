@@ -20,6 +20,7 @@ from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
 
 SEARCH_BATCH = 50
+SCAN_LIMIT = 500
 SORT_OPTIONS = [
     "По порядку", "Сначала сложные", "Сначала простые", "По BPM",
     "Больше игр", "Больше в избранном", "Сначала новые", "Сначала старые",
@@ -650,6 +651,12 @@ class SongList(QTableView):
     def paintEvent(self,event):
         super().paintEvent(event)
         model = self.model()
+        if not model.basket and not model.rows and model.owner.tab in (0,3):
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor("#bdb9c8"))
+            painter.drawText(self.viewport().rect(),ALIGN,model.owner.empty_text())
+            painter.end()
+            return
         if model.basket or model.owner.tab!=0 or not model.owner.expanded:
             return
         painter = QPainter(self.viewport())
@@ -756,6 +763,10 @@ class Window(QMainWindow):
         self.farm_rows = []
         self.farm_order = 0
         self.farm_loading = False
+        self.farm_timeout = QTimer(self)
+        self.farm_timeout.setSingleShot(True)
+        self.farm_timeout.timeout.connect(lambda:self.farm_ready(None,"timeout"))
+        self.farm_generation = 0
         self.history = []
         self.pp_values = {}
         self.pp_pending = set()
@@ -765,6 +776,9 @@ class Window(QMainWindow):
         self.fetch_timer = QTimer(self)
         self.fetch_timer.setSingleShot(True)
         self.fetch_timer.timeout.connect(self.ensure_results)
+        self.search_timeout = QTimer(self)
+        self.search_timeout.setSingleShot(True)
+        self.search_timeout.timeout.connect(self.search_timed_out)
         self.busy = self.scanning = self.exhausted = False
         self.catalog = {}
         self.selection = {}
@@ -1327,6 +1341,7 @@ class Window(QMainWindow):
             self.change_filters()
 
     def change_filters(self):
+        self.fetch_timer.stop()
         self.save_preferences()
         if self.catalog_filters != self.search_filters() or self.query!=self.input.text().strip():
             self.start_search()
@@ -1413,9 +1428,29 @@ class Window(QMainWindow):
             self.goal = len(self.filtered)+SEARCH_BATCH
             self.fetch_timer.start(100)
 
+    def needs_more(self):
+        return (not self.failed and not self.exhausted and len(self.filtered)<self.goal
+                and self.offset-self.batch_start<SCAN_LIMIT)
+
+    def empty_text(self):
+        if self.tab==3:
+            if self.farm_loading:
+                return tr("Загружаю фарм-карты…")
+            if self.farm is None:
+                return tr("Ошибка загрузки фарма. Откройте вкладку ещё раз.")
+        elif self.failed:
+            return tr("Ошибка поиска. ").strip()
+        elif self.busy or self.fetch_timer.isActive() or self.target:
+            return tr("Загружаю результаты…")
+        return tr("Ничего не найдено")
+
     def ensure_results(self):
-        if not self.tab and not self.target and not self.failed and len(self.filtered)<self.goal and self.offset-self.batch_start<500:
+        if not self.tab and not self.target and self.needs_more():
             self.load()
+
+    def search_timed_out(self):
+        self.generation += 1
+        self.received(None,tr("Время ожидания истекло."))
 
     def retry_loading(self):
         self.failed = False
@@ -1426,7 +1461,11 @@ class Window(QMainWindow):
             return
         self.busy = True
         self.failed = False
-        self.message.setText(tr("Загружаю результаты…"))
+        self.fetch_timer.stop()
+        self.search_timeout.start(30000)
+        self.table.viewport().update()
+        if self.tab==0:
+            self.message.setText(tr("Загружаю результаты…") if self.filtered else "")
         self.update_buttons()
         params = dict(query=self.query,offset=self.offset,sort=self.catalog_sort,**self.catalog_filters)
         generation = self.generation
@@ -1434,26 +1473,28 @@ class Window(QMainWindow):
                         lambda data,error:self.received(data,error) if generation==self.generation else None)
 
     def received(self,data,error):
+        self.search_timeout.stop()
         self.busy = False
         self.failed = bool(error)
         if error:
             self.send_after_fill = False
             self.target = None
-            self.message.setText(tr("Ошибка поиска. ") + tr(error)[:95])
+            if self.tab==0:
+                self.message.setText(tr("Ошибка поиска. ") + tr(error)[:95])
         else:
             before = len(self.catalog)
             self.catalog.update((m["id"],m) for m in data)
             self.offset += len(data)
             self.exhausted = len(data)<100 or len(self.catalog)==before
             self.filter()
-            if not self.exhausted and len(self.filtered)<self.goal and self.offset-self.batch_start>=500:
-                self.message.setText((f"Checked {fmt(self.offset)} sets. Load more to continue." if language.ENGLISH else "Проверено "+fmt(self.offset)+" наборов. Можно продолжить поиск."))
-            else:
-                self.message.setText("" if self.filtered else tr("Наборов нет. Измените фильтры."))
+            if self.tab==0:
+                self.message.clear()
+                if not self.exhausted and len(self.filtered)<self.goal and not self.needs_more():
+                    self.message.setText((f"Checked {fmt(self.offset)} sets. Load more to continue." if language.ENGLISH else "Проверено "+fmt(self.offset)+" наборов. Можно продолжить поиск."))
         self.render()
         if self.target:
             QTimer.singleShot(650,self.complete_selection)
-        elif not error and len(self.filtered)<self.goal and not self.exhausted:
+        elif self.tab==0 and self.needs_more():
             self.fetch_timer.start(400)
 
     def autofill(self):
@@ -1468,6 +1509,8 @@ class Window(QMainWindow):
         if self.scanning or not e.library_ready.is_set():
             return
         self.target = self.count.value()
+        self.fill_checkpoint = self.offset
+        self.fill_available = -1
         if self.input.text().strip()!=self.query:
             self.start_search()
         else:
@@ -1482,7 +1525,16 @@ class Window(QMainWindow):
         need = self.target - len(self.selection)
         pool = [m for m in self.filtered if self.available(m["id"]) and m["id"] not in self.selection]
         shuffle = not self.popular and (not self.selection or self.method.currentIndex()==0)
-        if not self.exhausted and len(pool) < (max(100,need*2) if shuffle else need):
+        if len(pool)>self.fill_available:
+            self.fill_checkpoint = self.offset
+            self.fill_available = len(pool)
+        if not self.exhausted and len(pool)<need and self.offset-self.fill_checkpoint>=SCAN_LIMIT:
+            self.target = None
+            self.send_after_fill = False
+            self.message.setText(tr("Нет новых совпадений. Измените фильтры или загрузите ещё."))
+            self.render()
+            return
+        if not self.exhausted and self.offset-self.fill_checkpoint<SCAN_LIMIT and len(pool) < (max(100,need*2) if shuffle else need):
             self.load()
             return
         if need>len(pool):
@@ -1530,9 +1582,7 @@ class Window(QMainWindow):
         self.open.setVisible(index==2)
         self.all.setVisible(index in (0,1))
         self.message.clear()
-        if index==3 and self.farm_loading:
-            self.message.setText(tr("Загружаю фарм-карты…"))
-        elif index==4 and not self.history:
+        if index==4 and not self.history:
             self.message.setText(tr("История пока пуста."))
         self.render()
         self.table.verticalScrollBar().setValue(self.scroll_positions[index])
@@ -1616,7 +1666,7 @@ class Window(QMainWindow):
         self.more.setVisible(self.tab==0 and not self.failed and not self.exhausted)
         self.more.setEnabled(not self.busy and not self.target)
         self.find.setEnabled(not self.busy and not self.target)
-        self.all.setEnabled(bool(ready and not self.target))
+        self.all.setEnabled(bool(ready and self.filtered and not self.target))
         for w in [*self.filters,self.reset,self.sort,self.count,self.method,self.input]:
             w.setEnabled(not self.target)
         self.count.setEnabled(not self.target and self.tab!=3)
@@ -1742,12 +1792,19 @@ class Window(QMainWindow):
         if self.farm_loading:
             return
         self.farm_loading = True
-        self.background(pp.farm_catalog,self.farm_ready)
+        self.farm_timeout.start(60000)
+        self.farm_generation += 1
+        generation = self.farm_generation
+        self.background(pp.farm_catalog,lambda data,error:
+                        self.farm_ready(data,error) if self.farm_loading and generation==self.farm_generation else None)
 
     def farm_ready(self,rows,error):
+        self.farm_timeout.stop()
         self.farm_loading = False
         if error:
-            self.message.setText(tr("Ошибка загрузки фарма. Откройте вкладку ещё раз."))
+            if self.tab==3:
+                self.message.clear()
+                self.table.viewport().update()
             return
         self.farm = rows
         if self.tab==3:
@@ -1792,7 +1849,7 @@ class Window(QMainWindow):
         if self.farm_order:
             self.farm_rows.sort(key=lambda m:m["pp"],reverse=self.farm_order<0)
         if self.tab==3:
-            self.message.setText("" if self.farm_rows else tr("Нет подходящих карт."))
+            self.message.clear()
             self.render()
             self.table.scrollToTop()
 
