@@ -58,6 +58,12 @@ Close the app and run the following command to build `dist\osumap.exe`.
 
 Catalogue · [osu.direct](https://osu.direct/) &nbsp; / &nbsp; Farm data · [osu-pps](https://github.com/grumd/osu-pps) &nbsp; / &nbsp; Beatmaps and covers · [osu!](https://osu.ppy.sh/) &nbsp; / &nbsp; Archives · [Sayobot](https://sayobot.cn/)
 
-[Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py) · [Inter](Inter-OFL.txt) · [Manrope](OFL.txt)
+[Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py)
 
 An independent community project. Also by the author — [osurender](https://github.com/lyamin0/osu-render).
+
+## License
+
+The osumap source code is licensed under the [MIT License](LICENSE) © 2026 lyamin0.
+
+The bundled [Inter](assets/fonts/Inter-OFL.txt) and [Manrope](assets/fonts/Manrope-OFL.txt) fonts are licensed under the SIL Open Font License 1.1.

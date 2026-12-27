@@ -58,6 +58,12 @@ python -m venv .venv
 
 Каталог · [osu.direct](https://osu.direct/) &nbsp; / &nbsp; Рейтинг · [osu-pps](https://github.com/grumd/osu-pps) &nbsp; / &nbsp; Карты и обложки · [osu!](https://osu.ppy.sh/) &nbsp; / &nbsp; Архивы · [Sayobot](https://sayobot.cn/)
 
-[Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py) · [Inter](Inter-OFL.txt) · [Manrope](OFL.txt)
+[Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py)
 
 Независимый проект сообщества. Ещё один проект автора — [osurender](https://github.com/lyamin0/osu-render).
+
+## Лицензия
+
+Исходный код osumap распространяется по [лицензии MIT](LICENSE) © 2026 lyamin0.
+
+Шрифты [Inter](assets/fonts/Inter-OFL.txt) и [Manrope](assets/fonts/Manrope-OFL.txt) распространяются по лицензии SIL Open Font License 1.1.

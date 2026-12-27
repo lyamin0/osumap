@@ -1892,8 +1892,9 @@ def main():
         QMessageBox.information(None,"osumap",tr("Приложение уже запущено."))
         return
     e.initialize()
-    QFontDatabase.addApplicationFont(str(e.ROOT/"Manrope.ttf"))
-    QFontDatabase.addApplicationFont(str(e.ROOT/"Inter.ttf"))
+    fonts = e.ROOT/"assets"/"fonts"
+    QFontDatabase.addApplicationFont(str(fonts/"Manrope.ttf"))
+    QFontDatabase.addApplicationFont(str(fonts/"Inter.ttf"))
     app.setStyle("Fusion")
     font = QFont("Inter")
     font.setHintingPreference(QFont.PreferFullHinting)

@@ -5,7 +5,7 @@ a = Analysis(
     ['osumap.py'],
     pathex=[],
     binaries=[],
-    datas=[('Manrope.ttf', '.'), ('OFL.txt', '.'), ('Inter.ttf', '.'), ('Inter-OFL.txt', '.'),
+    datas=[('LICENSE', '.'), ('assets/fonts', 'assets/fonts'),
            ('assets/osumap.ico', 'assets')],
     hiddenimports=[],
     hookspath=[],
