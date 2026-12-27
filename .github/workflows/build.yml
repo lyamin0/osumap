@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Check application imports
+        run: python -c "import osumap"
+      - name: Build Windows executable
+        run: python -m PyInstaller --noconfirm osumap.spec
+      - name: Verify packaged resources
+        shell: python
+        run: |
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+
+          archive = CArchiveReader('dist/osumap.exe')
+          for name in ('LICENSE', 'assets/osumap.ico', 'assets/fonts/Inter.ttf',
+                       'assets/fonts/Manrope.ttf', 'assets/fonts/Inter-OFL.txt',
+                       'assets/fonts/Manrope-OFL.txt'):
+              path = Path(name)
+              if archive.extract(str(path)) != path.read_bytes():
+                  raise SystemExit(f'Incorrect packaged file: {path}')

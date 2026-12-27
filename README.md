@@ -3,6 +3,15 @@
 <p align="center">Pick individual difficulties or build a batch of beatmaps for osu!stable.</p>
 
 <p align="center">
+  <a href="https://github.com/lyamin0/osumap/actions/workflows/build.yml"><img src="https://github.com/lyamin0/osumap/actions/workflows/build.yml/badge.svg?branch=main" alt="Build"></a>
+  <a href="https://github.com/lyamin0/osumap/releases/latest"><img src="https://img.shields.io/github/v/release/lyamin0/osumap?label=Release&amp;color=e887a0" alt="Release"></a>
+  <a href="https://github.com/lyamin0/osumap/releases"><img src="https://img.shields.io/github/downloads/lyamin0/osumap/total?label=Downloads&amp;color=4588ce" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078d4" alt="Platform Windows x64">
+  <img src="https://img.shields.io/badge/Python-3.13-7254bc" alt="Python 3.13">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/lyamin0/osumap?label=License&amp;color=28a745" alt="License"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/lyamin0/osumap/releases/latest/download/osumap.exe"><img src="docs/install.svg" height="44" alt="Install for Windows"></a>&nbsp;
   <a href="README.ru.md"><img src="docs/ru.svg" height="44" alt="Русский"></a>
 </p>
