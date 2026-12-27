@@ -3,6 +3,9 @@ import sys
 import random
 import threading
 import time
+import json
+import re
+from urllib.request import Request, urlopen
 from datetime import date, timedelta
 from pathlib import Path
 from queue import SimpleQueue
@@ -18,6 +21,26 @@ import language
 from language import tr
 from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
+
+VERSION = "1.0.2"
+
+
+def newer_release():
+    request = Request("https://api.github.com/repos/lyamin0/osumap/releases/latest",
+                      headers={"User-Agent":"osumap/"+VERSION})
+    with urlopen(request,timeout=10) as response:
+        release = json.loads(response.read(1024*1024))
+    tag = release["tag_name"]
+    if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+",tag):
+        return None
+    if tuple(map(int,tag[1:].split("."))) <= tuple(map(int,VERSION.split("."))):
+        return None
+    installed = getattr(sys,"frozen",False) and any(Path(sys.executable).parent.glob("unins*.exe"))
+    filename = "osumap-Setup.exe" if installed else "osumap.exe"
+    base = "https://github.com/lyamin0/osumap/releases/"
+    available = any(a["name"]==filename and a["state"]=="uploaded" for a in release["assets"])
+    return tag, base+("download/"+tag+"/"+filename if available else "tag/"+tag)
+
 
 SEARCH_BATCH = 50
 SCAN_LIMIT = 500
@@ -817,6 +840,10 @@ class Window(QMainWindow):
         self.root = Path(override) if override and Path(override,"osu!.exe").is_file() else e.detect()
         self.scan()
         self.start_search()
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self.check_release)
+        self.update_timer.start(6*60*60*1000)
+        QTimer.singleShot(1500,self.check_release)
 
     def sidebar(self):
         header = QFrame()
@@ -830,7 +857,7 @@ class Window(QMainWindow):
         brand.setIconSize(QSize(30,30))
         brand.setToolTip(profile)
         nav.addWidget(brand)
-        nav.addSpacing(36)
+        nav.addSpacing(6)
         self.nav = {}
         for i,text in [(0,tr("Подборка")),(3,tr("Фарм")),(2,tr("Очередь")),(4,tr("История"))]:
             b = button(text,lambda i=i:self.switch(i),"nav")
@@ -838,12 +865,66 @@ class Window(QMainWindow):
             nav.addWidget(b)
             self.nav[i] = b
         nav.addStretch()
+        self.release = None
+        self.checking = False
+        self.update_button = button(tr("Обновления"),self.update_clicked,"link")
+        self.update_button.setToolTip("osumap v"+VERSION)
+        nav.addWidget(self.update_button)
         repo = profile+"/osu-render"
         renderer = button("osurender  ↗",lambda:QDesktopServices.openUrl(QUrl(repo)),"link")
         renderer.setToolTip(repo)
         nav.addWidget(renderer)
         self.language = button("RU" if language.ENGLISH else "EN", self.change_language,"link")
         nav.addWidget(self.language)
+        self.dismissed_tag = None
+        self.notice = QFrame()
+        notice_row = box(self.notice,True,gap=8)
+        notice_row.addStretch()
+        self.notice_text = label("","active")
+        notice_row.addWidget(self.notice_text)
+        notice_row.addWidget(button(tr("Скачать"),self.update_clicked,"link"))
+        notice_row.addWidget(button("×",self.dismiss_release,"link"))
+        self.body.addWidget(self.notice)
+        self.notice.hide()
+
+    def dismiss_release(self):
+        self.dismissed_tag = self.release[0]
+        self.notice.hide()
+
+    def update_clicked(self):
+        if self.release:
+            QDesktopServices.openUrl(QUrl(self.release[1]))
+        else:
+            self.check_release(True)
+
+    def check_release(self,manual=False):
+        if self.checking:
+            return
+        self.checking = True
+        self.update_button.setEnabled(False)
+        if manual:
+            self.update_button.setText(tr("Проверяю…"))
+        def done(result,error):
+            self.checking = False
+            self.update_button.setEnabled(True)
+            if not error:
+                self.release = result
+            self.show_release()
+            if manual and not self.release:
+                self.update_button.setText(tr("Ошибка сети") if error else tr("Версия актуальна"))
+                QTimer.singleShot(3500,self.show_release)
+        self.background(newer_release,done)
+
+    def show_release(self):
+        if self.release:
+            self.update_button.setText(("Update " if language.ENGLISH else "Обновить ")+self.release[0])
+            self.update_button.setToolTip(tr("Скачать новую версию с GitHub"))
+            self.notice_text.setText(tr("Доступна новая версия osumap")+" "+self.release[0])
+            self.notice.setVisible(self.dismissed_tag!=self.release[0])
+        else:
+            self.notice.hide()
+            self.update_button.setText(tr("Обновления"))
+            self.update_button.setToolTip("osumap v"+VERSION)
 
     def change_language(self):
         language.ENGLISH = not language.ENGLISH
@@ -861,6 +942,7 @@ class Window(QMainWindow):
             if isinstance(widget,QSpinBox):
                 widget.setSpecialValueText(language.swap(widget.specialValueText()))
             widget.setToolTip(language.swap(widget.toolTip()))
+        self.show_release()
         self.farm_label.setText(tr("Фарм"))
         self.table.model().headers = [language.swap(t) for t in self.table.model().headers]
         self.title.setText([tr("Результаты"),tr("Выбранные"),tr("Очередь"),tr("Фарм"),tr("История")][self.tab])

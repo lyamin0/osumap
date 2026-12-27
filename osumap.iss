@@ -5,7 +5,7 @@
 [Setup]
 AppId=lyamin0.osumap
 AppName=osumap
-AppVersion=1.0.1
+AppVersion=1.0.2
 AppPublisher=lyamin0
 AppPublisherURL=https://github.com/lyamin0/osumap
 AppSupportURL=https://github.com/lyamin0/osumap/issues

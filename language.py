@@ -2,6 +2,9 @@ from PySide6.QtCore import QSettings
 
 ENGLISH = QSettings("osumap","Desktop").value("language","en") == "en"
 TEXT = {
+    "Скачать":"Download","Доступна новая версия osumap":"A new version of osumap is available",
+    "Обновления":"Updates","Проверяю…":"Checking…","Ошибка сети":"Network error",
+    "Версия актуальна":"Up to date","Скачать новую версию с GitHub":"Download the new version from GitHub",
     "Моды":"Mods","Проходы":"Passes","Сортировать по PP":"Sort by PP",
     "Ничего не найдено":"No results found",
     "Время ожидания истекло.":"Request timed out.",
