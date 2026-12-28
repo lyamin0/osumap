@@ -39,6 +39,8 @@
 | [![Browse filters and most-played results](docs/browse.png)](docs/browse.png) | [![Farm with PP, stars, BPM and length filters](docs/farm.png)](docs/farm.png) |
 | Filter by mode, status, stars, BPM and length. Click a star rating for AR, OD, CS and max combo. | Compare osu!standard difficulties by mods, length and estimated PP. Click **PP 99%** to reverse the sort order. |
 
+The Farm tab has its own **Hide installed** filter. It is independent from Browse and remembers its setting between launches.
+
 Enter length as `1:30` or `90` seconds. PP values are estimates for a 99% full combo. Browse uses no mods. Farm uses the mods shown in each row.
 
 ## Automatic collections

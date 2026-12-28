@@ -20,7 +20,7 @@ from language import tr
 from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 VPN_HINT = "Если вы в России, попробуйте включить VPN и повторить попытку."
 
 
@@ -1140,6 +1140,12 @@ class Window(QMainWindow):
             self.mod_buttons[bit] = check
             check.toggled.connect(self.filter_farm)
             farm.addWidget(check)
+        self.farm_hide_owned = QCheckBox(tr("Скрыть установленные"))
+        default_hide = self.settings.value("search/hideOwned",True,type=bool)
+        self.farm_hide_owned.setChecked(self.settings.value("farm/hideOwned",default_hide,type=bool))
+        self.farm_hide_owned.toggled.connect(lambda on:self.settings.setValue("farm/hideOwned",on))
+        self.farm_hide_owned.toggled.connect(self.filter_farm)
+        farm.addWidget(self.farm_hide_owned)
         self.farm_toggle = button(tr("Фильтры"),self.toggle_farm_ranges)
         farm.addWidget(self.farm_toggle)
         layout.addWidget(self.farm_bar)
@@ -2118,8 +2124,9 @@ class Window(QMainWindow):
         self.farm_summary.setText("   ·   ".join(active))
         self.farm_summary.setVisible(bool(active) and self.tab==3 and self.farm_ranges.isHidden())
         self.farm_toggle.setText(tr("Фильтры") + (f"  {len(active)}" if active else ""))
+        hide_owned = self.farm_hide_owned.isChecked()
         self.farm_rows = [m for m in self.farm if m["mods"] & mods == mods
-                          and (not self.hide_owned.isChecked() or m["id"] not in e.installed)
+                          and (not hide_owned or m["id"] not in e.installed)
                           and all(lo<=m[key]<=hi for key,(lo,hi) in bounds.items())
                           and (not query or query in (m["artist"]+" "+m["title"]+" "+m["version"]).casefold())]
         if self.farm_order:
