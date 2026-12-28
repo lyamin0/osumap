@@ -1,8 +1,13 @@
 import ctypes
+import osu_collections
 import sys
 import json
-from contextlib import closing
-from library_osu import detect, songs_path, scan, validate, import_complete, read_beatmap_id
+from contextlib import closing, contextmanager
+import ssl
+import urllib3
+from urllib.request import getproxies
+from urllib.parse import urljoin
+from library_osu import detect, songs_path, scan, validate, import_complete, archive_maps
 import gzip
 import io
 from functools import lru_cache
@@ -12,6 +17,7 @@ import sqlite3
 import subprocess
 import threading
 import zipfile
+import zlib
 import hashlib
 import time
 from pathlib import Path
@@ -24,19 +30,22 @@ DATA = Path(os.environ["LOCALAPPDATA"]) / "osumap"
 OUTPUT = Path.home() / "Downloads" / "osumap"
 HEADERS = {"User-Agent": "osumap/1.0 (Windows)"}
 POLL_INTERVAL = 0.5
-MIN_START_INTERVAL = 2.5
+DOWNLOAD_SLOTS = 3
+slot_wakeups = [threading.Event() for _ in range(DOWNLOAD_SLOTS)]
 paused = threading.Event()
 stopping = threading.Event()
 progress = {}
 started_at = {}
 completed_sizes = []
 queue_lock = threading.Lock()
-active_cancel = None
+active_jobs = {}
 quick_jobs = {}
-quick_cancel = None
+quick_tokens = set()
 installed = set()
 library_ready = threading.Event()
 game = None
+collection_status = ''
+collection_root = None
 
 
 def initialize():
@@ -49,8 +58,18 @@ def initialize():
         db.execute("CREATE TABLE IF NOT EXISTS choices(id INTEGER PRIMARY KEY, ids TEXT, video INTEGER DEFAULT 0)")
         if "video" not in {row[1] for row in db.execute("PRAGMA table_info(choices)")}:
             db.execute("ALTER TABLE choices ADD COLUMN video INTEGER DEFAULT 0")
+        if "targets" not in {row[1] for row in db.execute("PRAGMA table_info(choices)")}:
+            db.execute("ALTER TABLE choices ADD COLUMN targets TEXT")
+        db.execute("""CREATE TABLE IF NOT EXISTS pending_collections(
+            root TEXT, name TEXT, hash TEXT, PRIMARY KEY(root,name,hash))""")
         db.execute("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, title TEXT, artist TEXT, imported INTEGER, difficulties INTEGER)")
-        db.execute("INSERT OR IGNORE INTO history SELECT id,title,artist,0,0 FROM jobs WHERE state='done'")
+        if "sources" not in {row[1] for row in db.execute("PRAGMA table_info(choices)")}:
+            db.execute("ALTER TABLE choices ADD COLUMN sources TEXT")
+            db.execute("UPDATE choices SET sources=targets WHERE targets IS NOT NULL")
+        if "sources" not in {row[1] for row in db.execute("PRAGMA table_info(history)")}:
+            db.execute("ALTER TABLE history ADD COLUMN sources TEXT")
+            db.execute("""INSERT OR IGNORE INTO history(id,title,artist,imported,difficulties)
+                          SELECT id,title,artist,0,0 FROM jobs WHERE state='done'""")
         db.execute("UPDATE jobs SET state='wait' WHERE state='active'")
         if db.execute("SELECT 1 FROM jobs WHERE state='wait'").fetchone():
             paused.set()
@@ -82,7 +101,7 @@ def finish_import(key, folders, expected, choices, video):
     return "done", ""
 
 
-def refresh_library(root):
+def refresh_library(root, collections=True):
     global installed, game
     library_ready.clear()
     folder = songs_path(root)
@@ -91,7 +110,22 @@ def refresh_library(root):
     with closing(connect()) as db, db:
         cache = {p:(stamp,size,key) for p,stamp,size,key in db.execute("SELECT * FROM files")}
         imports = {key:set() for key, in db.execute("SELECT id FROM jobs WHERE state='sent'")}
-        found, changes = scan(folder,cache,stopping,imports)
+        # NULL identifies history from builds that did not persist difficulty sources.
+        legacy = {}
+        if collections:
+            for key,ids in db.execute("""SELECT history.id, choices.ids FROM history
+                    LEFT JOIN choices USING(id) LEFT JOIN jobs USING(id)
+                    WHERE history.sources IS NULL AND (jobs.state IS NULL OR jobs.state='done')"""):
+                legacy[key] = set(json.loads(ids)) if ids else None
+        paths = {key:[] for key in legacy}
+        found, changes = scan(folder,cache,stopping,imports,paths)
+        recovered = osu_collections.recover(paths,legacy,stopping)
+        for key, entries in recovered.items():
+            # Persist the marker and queued hashes together, even if osu! is open.
+            if db.execute("UPDATE history SET sources=? WHERE id=? AND sources IS NULL",
+                          (json.dumps({bid:"osu-maps" for bid in entries}),key)).rowcount:
+                db.executemany("INSERT OR IGNORE INTO pending_collections VALUES (?,?,?)",
+                               [(str(root),"osu-maps",digest) for digest in entries.values()])
         db.executemany("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", changes)
         awaiting = db.execute("SELECT id FROM jobs WHERE state IN ('wait','error')").fetchall()
         db.executemany("UPDATE jobs SET state='done',reason='' WHERE id=? AND state IN ('wait','error')",
@@ -99,28 +133,37 @@ def refresh_library(root):
         for key,folders in imports.items():
             if not folders or stopping.is_set():
                 continue
-            record = db.execute("""SELECT imports.stamp, imports.size, choices.ids, choices.video FROM jobs
+            record = db.execute("""SELECT imports.stamp, imports.size, choices.ids, choices.video, choices.targets, choices.sources FROM jobs
                                   LEFT JOIN imports USING(id) LEFT JOIN choices USING(id)
                                   WHERE id=? AND state='sent'""", (key,)).fetchone()
             if record is None:
                 continue
             state, reason = finish_import(key,folders,record[:2] if record[0] is not None else None,
                                           json.loads(record[2]) if record[2] else None, bool(record[3]))
+            sources = record[5]
+            targets = record[4]
+            if sources is None and record[2]:
+                sources = json.dumps({bid:"osu-maps" for bid in json.loads(record[2])})
+                targets = sources if collections else None
+            if state=="done" and targets and not reason:
+                if not osu_collections.collect(db,root,key,folders,json.loads(targets)):
+                    state, reason = "sent", "Ожидается завершение импорта в Songs."
             db.execute("UPDATE jobs SET state=?,reason=? WHERE id=?", (state,reason,key))
             if state=="done":
                 db.execute("DELETE FROM imports WHERE id=?", (key,))
-                db.execute("""INSERT OR REPLACE INTO history
-                    SELECT jobs.id,title,artist,?,COALESCE(json_array_length(choices.ids),0)
-                    FROM jobs LEFT JOIN choices USING(id) WHERE jobs.id=?""",(int(time.time()),key))
+                db.execute("""INSERT OR REPLACE INTO history(id,title,artist,imported,difficulties,sources)
+                    SELECT jobs.id,title,artist,?,COALESCE(json_array_length(choices.ids),0),?
+                    FROM jobs LEFT JOIN choices USING(id) WHERE jobs.id=?""",(int(time.time()),sources,key))
         db.execute("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY imported DESC,id DESC LIMIT 5000)")
     game = root
     installed = found
     library_ready.set()
+    wake_downloads()
     return folder, len(found)
 
 
 def check_cancel(cancel):
-    paused_batch = paused.is_set() and (cancel is None or cancel is not quick_cancel)
+    paused_batch = paused.is_set() and (cancel is None or cancel not in quick_tokens)
     if stopping.is_set() or paused_batch or (cancel and cancel.is_set()):
         raise InterruptedError()
 
@@ -132,7 +175,6 @@ def deliver(key, choices=None, cancel=None, video=False):
         raise InterruptedError()
     download(key,choices,cancel,video)
     path = archive_path(key, choices,video)
-    validate(path,key,choices)
     if key in installed:
         return "done"
     check_cancel(cancel)
@@ -141,18 +183,18 @@ def deliver(key, choices=None, cancel=None, video=False):
     info = path.stat()
     with closing(connect()) as db, db:
         db.execute("INSERT OR REPLACE INTO imports VALUES (?,?,?)", (key,info.st_mtime_ns,info.st_size))
-    frozen = getattr(sys,"frozen",False)
-    if frozen:
-        ctypes.windll.kernel32.SetDllDirectoryW(None)
-    try:
-        with queue_lock:
-            check_cancel(cancel)
+    with queue_lock:
+        check_cancel(cancel)
+        frozen = getattr(sys,"frozen",False)
+        if frozen:
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        try:
             subprocess.Popen([str(game / "osu!.exe"), str(path)], cwd=game)
             with closing(connect()) as db, db:
                 db.execute("UPDATE jobs SET state='sent' WHERE id=? AND state='active'",(key,))
-    finally:
-        if frozen:
-            ctypes.windll.kernel32.SetDllDirectoryW(str(ROOT))
+        finally:
+            if frozen:
+                ctypes.windll.kernel32.SetDllDirectoryW(str(ROOT))
     return "sent"
 
 
@@ -278,26 +320,38 @@ def parse_set(row):
                 favourites=row.get("Favourites"), submitted=(row.get("SubmittedDate") or "")[:10])
 
 
-def restrict_archive(source, target, choices, cancel, video=False):
+VIDEO_EXTENSIONS = (".avi",".mp4",".mkv",".flv",".wmv",".webm",".mov",".mpg",".mpeg")
+
+
+def prepare_archive(source, subset, key, choices, cancel, video, reuse=True):
     wanted = set(choices)
-    found = set()
-    with zipfile.ZipFile(source) as src, zipfile.ZipFile(target,"w",compression=zipfile.ZIP_STORED) as dst:
-        for entry in src.infolist():
-            check_cancel(cancel)
-            if not video and entry.filename.lower().endswith((".avi",".mp4",".mkv",".flv",".wmv",".webm",".mov",".mpg",".mpeg")):
-                continue
-            if entry.filename.lower().endswith(".osu"):
-                with src.open(entry) as stream:
-                    bid = read_beatmap_id(stream)
-                if bid not in wanted:
-                    continue
-                found.add(bid)
-            with src.open(entry) as reader, dst.open(entry.filename,"w") as writer:
-                while data := reader.read(131072):
-                    check_cancel(cancel)
-                    writer.write(data)
-    if found != wanted:
-        raise ValueError("Выбранной сложности нет в архиве.")
+    with zipfile.ZipFile(source) as src:
+        maps, exact = archive_maps(src,key)
+        selected = [bid for bid in maps.values() if bid in wanted]
+        if set(selected)!=wanted or len(selected)!=len(wanted):
+            raise ValueError("Выбранной сложности нет в архиве.")
+        skip = {entry for entry,bid in maps.items() if bid not in wanted}
+        if not video:
+            skip.update(entry for entry in src.infolist() if entry.filename.lower().endswith(VIDEO_EXTENSIONS))
+        if reuse and not skip and exact:
+            if src.testzip():
+                raise ValueError("Повреждён архив")
+            return source
+        # Reading to EOF checks the original CRC, including for discarded entries.
+        with zipfile.ZipFile(subset,"w",compression=zipfile.ZIP_STORED) as dst:
+            for entry in src.infolist():
+                check_cancel(cancel)
+                with src.open(entry) as reader:
+                    if entry in skip:
+                        while reader.read(262144):
+                            check_cancel(cancel)
+                        continue
+                    with dst.open(entry.filename,"w") as writer:
+                        while data := reader.read(262144):
+                            check_cancel(cancel)
+                            writer.write(data)
+    validate(subset,key,choices)
+    return subset
 
 
 def download(key,choices=None,cancel=None,video=False):
@@ -305,46 +359,209 @@ def download(key,choices=None,cancel=None,video=False):
     temp = target.with_suffix(".part")
     subset = target.with_suffix(".subset")
     if target.exists():
+        validate(target,key,choices)
         return
     original = archive_path(key,None)
     if choices and original.exists():
         try:
-            validate(original,key)
-            restrict_archive(original,subset,choices,cancel,video)
+            prepare_archive(original,subset,key,choices,cancel,video,reuse=False)
             check_cancel(cancel)
             subset.rename(target)
         finally:
             subset.unlink(missing_ok=True)
         return
-    variant = "full" if video else "novideo"
-    url = f"https://dl.sayobot.cn/beatmaps/download/{variant}/{key}"
     try:
-        with urlopen(Request(url, headers=HEADERS), timeout=35) as response, temp.open("wb") as file:
-            total = int(response.headers.get("Content-Length", 0))
-            started_at[key] = time.monotonic()
-            while chunk := response.read(131072):
-                check_cancel(cancel)
-                file.write(chunk)
-                progress[key] = (file.tell(), total)
-                if file.tell() > 1024**3:
-                    raise ValueError("Архив превышает 1 ГБ")
-            if total and file.tell() != total:
-                raise ValueError("Загрузка прервалась")
-            completed_sizes.append(file.tell())
-            del completed_sizes[:-20]
-        validate(temp,key)
-        if choices:
-            restrict_archive(temp,subset,choices,cancel,video)
-            check_cancel(cancel)
-            subset.rename(target)
-        else:
-            check_cancel(cancel)
-            temp.rename(target)
+        fetch_archive(key, choices, video, cancel, temp, subset, target)
     finally:
         subset.unlink(missing_ok=True)
         temp.unlink(missing_ok=True)
         progress.pop(key, None)
         started_at.pop(key, None)
+
+
+mirror_lock = threading.Lock()
+mirror_rates = {}
+mirror_busy = {}
+mirror_retry = {}
+
+
+def mirrors(key, video):
+    variant = "full" if video else "novideo"
+    return {
+        "Nerinyan": f"https://api.nerinyan.moe/d/{key}" + ("" if video else "?noVideo=true"),
+        "Sayobot": f"https://dl.sayobot.cn/beatmaps/download/{variant}/{key}",
+        "osu.direct": f"https://osu.direct/d/{key}",
+    }
+
+
+def reserve_mirror(options, video, preferred_name=None):
+    # Sample new sources with real jobs, never download a second copy to benchmark.
+    with mirror_lock:
+        now = time.monotonic()
+        available = [m for m in options if mirror_retry.get(m,0)<=now]
+        if not available:
+            return None
+        def rank(m):
+            count = mirror_busy.get(m,0)
+            rate,stamp = mirror_rates.get(m,(0,0))
+            if not rate or now-stamp>600:
+                return float("inf") if not count else 0
+            return rate/(1+count)
+        # osu.direct supplies full archives. Prefer native no-video endpoints.
+        preferred = [m for m in available if video or m!="osu.direct"]
+        name = preferred_name if preferred_name in available else max(preferred or available,key=rank)
+        mirror_busy[name] = mirror_busy.get(name,0)+1
+        return name
+
+
+def faster_mirror(options, video, current, received, total, started):
+    # Only switch early, when the measured saving covers a fresh VPN handshake.
+    elapsed = time.monotonic() - started
+    if elapsed < 1.5 or received < 128*1024 or received*5 > total or received > 1024**2:
+        return None
+    rate = received/elapsed
+    remaining = (total-received)/rate
+    if remaining < 8:
+        return None
+    with mirror_lock:
+        now = time.monotonic()
+        best, best_time = None, remaining
+        for name in options:
+            if (not video and name=="osu.direct") or mirror_retry.get(name,0)>now:
+                continue
+            speed, stamp = mirror_rates.get(name,(0,0))
+            if not speed or now-stamp>120:
+                continue
+            estimate = 2 + total*(1+mirror_busy.get(name,0))/speed
+            if speed >= rate*3 and estimate < min(best_time, remaining*.65):
+                best, best_time = name, estimate
+        if best:
+            mirror_rates[current] = (rate,now)
+        return best
+
+
+# Share TCP/TLS sessions across workers, including the mirror's CDN redirects.
+@lru_cache(maxsize=1)
+def archive_pool():
+    return urllib3.PoolManager(num_pools=12, maxsize=DOWNLOAD_SLOTS,
+                               ssl_context=ssl.create_default_context())
+
+
+@contextmanager
+def archive_response(url):
+    # Preserve Windows proxy settings when a system proxy is configured.
+    if getproxies().get("https"):
+        with urlopen(Request(url,headers=HEADERS),timeout=12) as response:
+            yield response
+        return
+    with mirror_lock:
+        pool = archive_pool()
+    for _ in range(6):
+        response = pool.request(
+            "GET",url,headers=HEADERS,preload_content=False,redirect=False,
+            retries=urllib3.Retry(total=1,connect=0,read=1,status=0),
+            timeout=urllib3.Timeout(connect=6,read=12))
+        try:
+            location = response.get_redirect_location()
+            if location:
+                url = urljoin(url,location)
+                if not url.startswith("https://"):
+                    raise ValueError("HTTPS required")
+                if response.length_remaining is not None and response.length_remaining <= 16384:
+                    response.read()
+                continue
+            if response.status != 200:
+                raise HTTPError(url,response.status,response.reason,response.headers,None)
+            yield response
+            return
+        finally:
+            response.close()
+            response.release_conn()
+    raise ValueError("Too many redirects")
+
+
+def fetch_archive(key, choices, video, cancel, temp, subset, target):
+    options = mirrors(key, video)
+    if not video and not choices:
+        options.pop("osu.direct",None)
+    last_error = preferred_name = fallback = None
+    switched = False
+    while options or fallback:
+        check_cancel(cancel)
+        if not options:
+            options, fallback = fallback, None
+        name = reserve_mirror(options,video,preferred_name)
+        preferred_name = None
+        if not name:
+            if fallback:
+                options.clear()
+                continue
+            break
+        url = options.pop(name)
+        try:
+            start = time.monotonic()
+            with archive_response(url) as response, temp.open("wb") as file:
+                total = int(response.headers.get("Content-Length",0))
+                started_at[key] = time.monotonic()
+                while chunk := response.read(65536):
+                    check_cancel(cancel)
+                    if not file.tell() and not chunk.startswith(b"PK"):
+                        raise ValueError("Invalid archive")
+                    file.write(chunk)
+                    progress[key] = (file.tell(),total)
+                    if file.tell()>1024**3:
+                        raise ValueError("Архив превышает 1 ГБ")
+                    if not switched and options and total:
+                        preferred_name = faster_mirror(options,video,name,file.tell(),total,started_at[key])
+                        if preferred_name:
+                            # Keep the original as a last resort if the faster source fails.
+                            fallback = {name:url}
+                            switched = True
+                            break
+                if preferred_name:
+                    continue
+                size = file.tell()
+                if total and size!=total:
+                    raise ValueError("Загрузка прервалась")
+            rate = size/max(.01,time.monotonic()-start)
+            check_cancel(cancel)
+            if choices:
+                prepared = prepare_archive(temp,subset,key,choices,cancel,video)
+            else:
+                validate(temp,key)
+                prepared = temp
+            check_cancel(cancel)
+            prepared.rename(target)
+            with mirror_lock:
+                old = mirror_rates.get(name,(rate,0))[0]
+                mirror_rates[name] = (.7*rate+.3*old,time.monotonic())
+                completed_sizes.append(size)
+                del completed_sizes[:-20]
+            return
+        except InterruptedError:
+            raise
+        except (OSError,HTTPException,urllib3.exceptions.HTTPError,ValueError,zipfile.BadZipFile,zlib.error) as exc:
+            if isinstance(exc,(PermissionError,FileExistsError)) or getattr(exc,"errno",None)==28:
+                raise
+            last_error = exc
+            cooldown = 20
+            if isinstance(exc,HTTPError):
+                if exc.code==429:
+                    wait = exc.headers.get("Retry-After","") if exc.headers else ""
+                    cooldown = max(60,int(wait)) if wait.isdecimal() else 60
+                elif exc.code==404:
+                    cooldown = 0
+                exc.close()
+            with mirror_lock:
+                mirror_retry[name] = max(mirror_retry.get(name,0),time.monotonic()+cooldown)
+        finally:
+            with mirror_lock:
+                mirror_busy[name] -= 1
+            progress.pop(key,None)
+            started_at.pop(key,None)
+    if last_error:
+        raise last_error
+    raise HTTPError("",429,"Mirrors cooling down",{},None)
 
 
 def network_failure(reason):
@@ -354,12 +571,57 @@ def network_failure(reason):
         word in text for word in ("timed out","winerror 10054","winerror 10060","connection reset"))
 
 
-def worker():
-    global active_cancel,quick_cancel
+def sync_collections(db, root):
+    global collection_status
+    try:
+        result = osu_collections.flush(db, root)
+        if result == "saved":
+            collection_status = "saved"
+        elif result == "waiting":
+            collection_status = "waiting"
+        elif collection_status != "saved":
+            collection_status = ""
+    except (OSError,ValueError,sqlite3.Error):
+        collection_status = "error"
+
+
+def collection_worker():
+    # Keep watching even while the transfer worker is blocked on a download.
     with closing(connect()) as db:
-        while not stopping.wait(POLL_INTERVAL):
+        while not stopping.is_set():
+            if collection_root:
+                sync_collections(db, collection_root)
+            stopping.wait(5 if collection_status == "error" else 0.5)
+        if collection_root:
+            sync_collections(db, collection_root)
+
+
+def wake_downloads():
+    for event in slot_wakeups:
+        event.set()
+
+
+def worker():
+    threads = [threading.Thread(target=download_worker,args=(event,),daemon=True) for event in slot_wakeups]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+def download_worker(wakeup):
+    with closing(connect()) as db:
+        delay = 0
+        while not stopping.is_set():
+            if delay == POLL_INTERVAL:
+                wakeup.wait(delay)
+            elif delay:
+                stopping.wait(delay)
+            wakeup.clear()
+            # Poll only while idle. A free slot can take the next job immediately.
+            delay = POLL_INTERVAL
             with queue_lock, db:
-                if not library_ready.is_set():
+                if not library_ready.is_set() or stopping.is_set():
                     continue
                 # One-click imports go first without resuming a paused batch.
                 quick = next(iter(quick_jobs),None)
@@ -375,39 +637,41 @@ def worker():
                 if not row:
                     continue
                 key, raw, video = row
+                if key in active_jobs:
+                    if quick is not None:
+                        quick_jobs[key] = None
+                    continue
                 if not db.execute("UPDATE jobs SET state='active' WHERE id=? AND state='wait'", (key,)).rowcount:
                     continue
-                active_cancel = cancel = threading.Event()
-                quick_cancel = cancel if quick is not None else None
-            state, reason, delay = "done", "", 2
-            start = time.monotonic()
+                active_jobs[key] = cancel = threading.Event()
+                if quick is not None:
+                    quick_tokens.add(cancel)
+            state, reason, delay = "done", "", 0
             try:
                 state = deliver(key,json.loads(raw) if raw else None,cancel,bool(video))
-                # Count transfer time towards the interval between starts.
-                delay = max(0, MIN_START_INTERVAL-POLL_INTERVAL-(time.monotonic()-start))
             except InterruptedError:
                 state = "wait"
             except HTTPError as exc:
                 state, reason = "error", f"HTTP {exc.code}"
                 if exc.code == 429:
-                    state, delay = "wait", 60
+                    state, delay = "wait", 2
             except Exception as exc:
                 state, reason = "error", str(exc)[:160]
             with queue_lock, db:
                 if not cancel.is_set():
                     db.execute("UPDATE jobs SET state=?,reason=? WHERE id=? AND state='active'", (state,reason,key))
-                if quick is not None and state=="wait" and not cancel.is_set() and quick_cancel is cancel:
+                if quick is not None and state=="wait" and not cancel.is_set() and cancel in quick_tokens:
                     quick_jobs[key] = None
-                active_cancel = quick_cancel = None
-            if not cancel.is_set():
-                stopping.wait(delay)
+                active_jobs.pop(key,None)
+                quick_tokens.discard(cancel)
+
 
 
 def cancel_all():
     with queue_lock, closing(connect()) as db, db:
         quick_jobs.clear()
-        if active_cancel:
-            active_cancel.set()
+        for cancel in active_jobs.values():
+            cancel.set()
         db.execute("DELETE FROM jobs WHERE state IN ('wait','active','error')")
         db.execute("DELETE FROM choices WHERE id NOT IN (SELECT id FROM jobs)")
         db.execute("DELETE FROM imports WHERE id NOT IN (SELECT id FROM jobs)")
@@ -421,26 +685,28 @@ def transfer_stats(counts):
     total = waiting + active + finished + counts.get("error",0)
     fraction = speed = 0
     eta = None
+    remaining_bytes = 0
+    sizes = completed_sizes[:]
+    now = time.monotonic()
+    measured = 0
     for key,(received,size) in progress.copy().items():
         start = started_at.get(key)
-        if not active or not start or paused.is_set():
+        if not active or not start:
             continue
-        speed = received / max(.1,time.monotonic()-start)
-        fraction = min(1,received/size) if size else 0
-        samples = completed_sizes[:] or ([size] if size else [])
-        if speed and size and samples:
-            remaining = max(0,size-received)/speed
-            if waiting:
-                typical = sum(samples)/len(samples)/speed
-                remaining = max(remaining+POLL_INTERVAL,MIN_START_INTERVAL-(time.monotonic()-start))
-                remaining += (waiting-1)*max(MIN_START_INTERVAL,typical+POLL_INTERVAL)+typical
-            eta = round(remaining)
+        speed += received / max(.1,now-start)
+        if size:
+            fraction += min(1,received/size)
+            remaining_bytes += max(0,size-received)
+            sizes.append(size)
+            measured += 1
+    if speed and sizes:
+        remaining_bytes += (waiting+max(0,active-measured))*sum(sizes)/len(sizes)
+        eta = round(remaining_bytes/speed)
     return dict(total=total,finished=finished,percent=round(100*(finished+fraction)/max(1,total)),
                 speed=speed,eta=eta)
 
 
 def api(action, data):
-    global quick_cancel
     if action=="quick":
         with queue_lock:
             result = api("add",data)
@@ -450,7 +716,7 @@ def api(action, data):
     if action=="pause":
         with queue_lock:
             quick_jobs.clear()
-            quick_cancel = None
+            quick_tokens.clear()
             paused.set()
     if action=="cancel":
         cancel_all()
@@ -476,7 +742,12 @@ def api(action, data):
                 if inserted.rowcount:
                     db.execute("DELETE FROM choices WHERE id=?", (key,))
                     if m.get("chosen"):
-                        db.execute("INSERT INTO choices VALUES (?,?,?)", (key,json.dumps(sorted(m["chosen"])),int(m.get("video",False))))
+                        farm = m.get("farm_ids", ())
+                        sources = json.dumps({bid:"farm-osu-maps" if bid in farm else "osu-maps"
+                                              for bid in m["chosen"]})
+                        targets = sources if m.get("collections") else None
+                        db.execute("INSERT INTO choices(id,ids,video,targets,sources) VALUES (?,?,?,?,?)",
+                                   (key,json.dumps(sorted(m["chosen"])),int(m.get("video",False)),targets,sources))
         elif action=="history":
             return db.execute("SELECT id,title,artist,imported,difficulties FROM history ORDER BY imported DESC,id DESC").fetchall()
         elif action == "resume":
@@ -498,4 +769,6 @@ def api(action, data):
         if action == "jobs":
             result["transfer"] = transfer_stats(counts)
             result["jobs"] = db.execute("SELECT * FROM jobs ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'error' THEN 1 WHEN 'wait' THEN 2 ELSE 3 END,rowid").fetchall()
-        return result
+    if action in ("add","resume","retry","resend"):
+        wake_downloads()
+    return result

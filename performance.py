@@ -1,6 +1,12 @@
 import csv
+import gzip
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import io
 import time
+import zlib
 from functools import lru_cache
 from urllib.request import Request, urlopen
 
@@ -28,15 +34,50 @@ def pp(beatmap_id):
 
 
 def csv_rows(name):
-    data = read(f"https://data.osu-pps.com/maps/osu/{name}.csv", 64*1024**2)
+    url = f"https://data.osu-pps.com/maps/osu/{name}.csv"
+    request = Request(url,headers={**HEADERS,"Accept-Encoding":"gzip"})
+    with urlopen(request,timeout=15) as response:
+        stream = gzip.GzipFile(fileobj=response) if response.headers.get("Content-Encoding")=="gzip" else response
+        data = stream.read(64*1024**2+1)
+        if len(data)>64*1024**2:
+            raise ValueError("Invalid farm catalog size")
     return csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
 
 
-@lru_cache(maxsize=1)
 def farm_catalog():
-    songs = {int(r["s"]): (r["t"],r["art"],float(r["bpm"])) for r in csv_rows("mapsets")}
+    path = Path(os.environ["LOCALAPPDATA"])/"osumap"/"farm-v1.json.gz"
+    try:
+        with gzip.open(path,"rt",encoding="utf8") as file:
+            cached = json.load(file)
+        if not isinstance(cached,list) or not cached:
+            raise ValueError("Invalid cache")
+        if time.time()-path.stat().st_mtime < 86400:
+            return cached
+    except (OSError,ValueError,EOFError,zlib.error):
+        cached = None
+    try:
+        rows = fetch_farm()
+    except Exception:
+        if cached:
+            return cached
+        raise
+    temp = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with gzip.open(temp,"wt",encoding="utf8",compresslevel=2) as file:
+            file.write(json.dumps(rows,ensure_ascii=False,separators=(",",":")))
+        temp.replace(path)
+    except OSError:
+        pass
+    return rows
+
+
+def fetch_farm():
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sets,diffs = pool.map(csv_rows,("mapsets","diffs"))
+    songs = {int(r["s"]): (r["t"],r["art"],float(r["bpm"])) for r in sets}
     result = []
-    for r in csv_rows("diffs"):
+    for r in diffs:
         try:
             key = int(r["s"])
             title,artist,bpm = songs[key]

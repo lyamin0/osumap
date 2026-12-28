@@ -63,7 +63,7 @@ def map_files(folder):
                 yield entry
 
 
-def scan(folder, cache, stopping, imports=None):
+def scan(folder, cache, stopping, imports=None, legacy=None):
     found = set()
     identified = set()
     guesses = {}
@@ -83,6 +83,8 @@ def scan(folder, cache, stopping, imports=None):
                 updates.append((entry.path, *stamp, key))
             if key:
                 found.add(key)
+                if legacy and key in legacy:
+                    legacy[key].append(Path(entry.path))
                 identified.add(os.path.dirname(entry.path))
                 if imports is not None and key in imports:
                     imports[key].add(Path(entry.path).parent)
@@ -129,23 +131,32 @@ def import_complete(archive, key, folders, choices=None):
     return False
 
 
+def archive_maps(archive, key):
+    """Check paths and set IDs before copying. The caller must also verify CRCs."""
+    if sum(f.file_size for f in archive.infolist()) > 3 * 1024**3:
+        raise ValueError("Слишком большой архив")
+    ids = set()
+    maps = {}
+    for entry in archive.infolist():
+        parts = entry.filename.replace("\\", "/").split("/")
+        if not parts[0] or ".." in parts or ":" in entry.filename:
+            raise ValueError("Недопустимый путь в архиве")
+        if entry.filename.lower().endswith(".osu"):
+            with archive.open(entry) as stream:
+                header = stream.read(65536)
+            match = SET_ID.search(header)
+            ids.add(int(match[1]) if match else None)
+            matches = BEATMAP_ID.findall(header)
+            maps[entry] = int(matches[0]) if len(matches)==1 else None
+    if ids - {None} != {key}:
+        raise ValueError("Не совпадает ID набора или повреждён архив")
+    return maps, ids == {key}
+
+
 def validate(path, key, choices=None):
     with zipfile.ZipFile(path) as archive:
-        if sum(f.file_size for f in archive.infolist()) > 3 * 1024**3:
-            raise ValueError("Слишком большой архив")
-        ids = set()
-        difficulties = []
-        for entry in archive.infolist():
-            parts = entry.filename.replace("\\", "/").split("/")
-            if not parts[0] or ".." in parts or ":" in entry.filename:
-                raise ValueError("Недопустимый путь в архиве")
-            if entry.filename.lower().endswith(".osu"):
-                with archive.open(entry) as stream:
-                    ids.add(read_id(stream))
-                    if choices:
-                        stream.seek(0)
-                        difficulties.append(read_beatmap_id(stream))
-        if choices and (ids!={key} or set(difficulties)!=set(choices) or len(difficulties)!=len(set(choices))):
+        maps, exact = archive_maps(archive,key)
+        if choices and (not exact or set(maps.values())!=set(choices) or len(maps)!=len(set(choices))):
             raise ValueError("Сложности в архиве не совпадают с выбором. Импорт остановлен.")
-        if ids - {None} != {key} or archive.testzip():
+        if archive.testzip():
             raise ValueError("Не совпадает ID набора или повреждён архив")

@@ -41,9 +41,24 @@
 
 Enter length as `1:30` or `90` seconds. PP values are estimates for a 99% full combo. Browse uses no mods. Farm uses the mods shown in each row.
 
+## Automatic collections
+
+After import, osumap adds the selected difficulties to osu!stable collections. **Browse → Filters → Collections** is on by default.
+
+| Where you picked the difficulty | In-game collection |
+| --- | --- |
+| Browse | `osu-maps` |
+| Farm | `farm-osu-maps` |
+
+**To see your maps in osu!**, close the game and keep osumap open until it confirms the update. Reopen osu! and choose **Group → Collections** on the song selection screen. If you close osumap first, it saves pending changes for the next launch.
+
+When you upgrade from 1.0.4, osumap matches your download history against `Songs` and adds older maps to `osu-maps`. If the selected difficulty IDs are missing, it includes all installed difficulties from that set. It skips duplicates and saves the previous `collection.db` as `collection.db.osumap.bak` in the same folder.
+
 ## Downloads and storage
 
-- **Quick import** downloads only the difficulty shown on that row. For multiple difficulties, use **Download and import** in the sidebar. Farm ratings include the listed mods. Enable those mods in osu! to compare ratings.
+- **Downloads** run up to three sets at a time. osumap compares mirror speeds and can switch early in a slow download when another mirror is likely to finish sooner.
+- **Farm** caches the list for 24 hours. If the server is unavailable, you can browse the last saved copy. Downloads still require an internet connection.
+- **Quick import** imports only the difficulty shown on that row. For multiple difficulties, use **Download and import** in the sidebar. Farm ratings include the listed mods. Enable those mods in osu! to compare ratings.
 - **Backup search** retries smaller pages and then [Mino](https://catboy.best/), which sorts the loaded results. If neither service responds, search continues in a bundled snapshot of 2,000 popular sets from [osu.direct](https://osu.direct/). Choose **Retry search** to reconnect. Downloads still require a connection to the mirror.
 - **Queue** shows progress, speed and time remaining. Pause, cancel all, or retry failed downloads. **History** stores up to 5,000 import records.
 - **Video** is off by default. The mirror supplies a full set, then osumap keeps the selected difficulties and shared resources for import.
@@ -72,7 +87,7 @@ With Inno Setup 7 installed, open `osumap.iss` in the compiler and choose **Buil
 
 ## Credits
 
-Catalogue · [osu.direct](https://osu.direct/) &nbsp; / &nbsp; Farm data · [osu-pps](https://github.com/grumd/osu-pps) &nbsp; / &nbsp; Beatmaps and covers · [osu!](https://osu.ppy.sh/) &nbsp; / &nbsp; Archives · [Sayobot](https://sayobot.cn/)
+Catalogue · [osu.direct](https://osu.direct/) &nbsp; / &nbsp; Farm data · [osu-pps](https://github.com/grumd/osu-pps) &nbsp; / &nbsp; Beatmaps and covers · [osu!](https://osu.ppy.sh/) &nbsp; / &nbsp; Archives · [Nerinyan](https://nerinyan.moe/), [Sayobot](https://sayobot.cn/), [osu.direct](https://osu.direct/)
 
 [Qt for Python](https://doc.qt.io/qtforpython-6/) · [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py)
 

@@ -20,7 +20,7 @@ from language import tr
 from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 VPN_HINT = "Если вы в России, попробуйте включить VPN и повторить попытку."
 
 
@@ -905,6 +905,11 @@ class Window(QMainWindow):
         notice_row.addWidget(self.dismiss_button)
         self.body.addWidget(self.notice)
         self.notice.hide()
+        self.collection_banner = label("","active")
+        self.collection_banner.setAlignment(Qt.AlignCenter)
+        self.collection_banner.setMargin(6)
+        self.body.addWidget(self.collection_banner)
+        self.collection_banner.hide()
 
     def dismiss_release(self):
         self.dismissed_tag = self.release.tag
@@ -1062,7 +1067,11 @@ class Window(QMainWindow):
         self.video = QCheckBox(tr("С видео"))
         self.video.setChecked(self.settings.value("video",False,type=bool))
         self.video.toggled.connect(lambda on:self.settings.setValue("video",on))
-        row(layout,self.method,self.top_method,self.locate,self.rescan,self.video,None,self.reset)
+        self.collections = QCheckBox(tr("Коллекции"))
+        self.collections.setChecked(self.settings.value("collections",True,type=bool))
+        self.collections.toggled.connect(lambda on:self.settings.setValue("collections",on))
+        self.collections.setToolTip(tr("Автоматически добавлять в коллекции после закрытия osu!"))
+        row(layout,self.method,self.top_method,self.locate,self.rescan,self.video,self.collections,None,self.reset)
         self.update_summary()
 
     def update_summary(self):
@@ -1296,12 +1305,16 @@ class Window(QMainWindow):
         for mode,stars,bpm,sec,bid,name in sorted(item["diffs"],key=lambda d:d[1],reverse=True):
             check = QCheckBox(f"{stars:.2f} ★   {duration_text(sec)}   {name}   ·   {['osu!','taiko','catch','mania'][mode]}")
             check.setChecked(bid in item["chosen"])
-            check.toggled.connect(lambda on,bid=bid:self.toggle_difficulty(item,bid,on))
+            check.toggled.connect(lambda on,bid=bid:self.toggle_difficulty(item,bid,on,item.get("from_farm",False)))
             action = QWidgetAction(menu)
             action.setDefaultWidget(check)
             menu.addAction(action)
         menu.addSeparator()
-        menu.addAction(tr("Выбрать все"),lambda:item["chosen"].update(d[4] for d in item["diffs"]))
+        def select_all():
+            for diff in item["diffs"]:
+                if diff[4] not in item["chosen"]:
+                    self.toggle_difficulty(item,diff[4],True,item.get("from_farm",False))
+        menu.addAction(tr("Выбрать все"),select_all)
         rect = self.basket.visualRect(self.basket.model().index(i,1))
         menu.exec(self.basket.viewport().mapToGlobal(rect.bottomLeft()))
         if not item["chosen"]:
@@ -1310,11 +1323,14 @@ class Window(QMainWindow):
         self.basket.viewport().update()
         self.render()
 
-    def toggle_difficulty(self,item,bid,on):
+    def toggle_difficulty(self,item,bid,on,farm=False):
         if on:
             item["chosen"].add(bid)
+            if farm:
+                item.setdefault("farm_ids",set()).add(bid)
         else:
             item["chosen"].discard(bid)
+            item.get("farm_ids",set()).discard(bid)
         self.basket.viewport().update()
 
     def open_site(self,key):
@@ -1358,12 +1374,14 @@ class Window(QMainWindow):
         if not self.root:
             self.locate.setToolTip(tr("Укажите папку osu!stable"))
             return
+        e.collection_root = self.root
         self.scanning = True
 
         self.rescan.setEnabled(False)
         self.locate.setEnabled(False)
         self.update_buttons()
-        self.background(lambda:e.refresh_library(self.root),self.scanned)
+        collections = self.collections.isChecked()
+        self.background(lambda:e.refresh_library(self.root,collections),self.scanned)
 
     def scanned(self,result,error):
         self.scanning = False
@@ -1799,6 +1817,20 @@ class Window(QMainWindow):
 
     def refresh_jobs(self):
         state = e.api("jobs",{})
+        status = e.collection_status
+        if status == "saved":
+            e.collection_status = ""
+            self.saved_until = time.monotonic()+8
+        if status == "waiting":
+            message = tr("Коллекции ждут закрытия osu!. Оставьте osumap открытым до подтверждения.")
+        elif status == "error":
+            message = tr("Не удалось обновить коллекции. Повторим автоматически.")
+        elif time.monotonic() < getattr(self,"saved_until",0):
+            message = tr("Коллекции обновлены. Можно запускать osu!.")
+        else:
+            message = ""
+        self.collection_banner.setText(message)
+        self.collection_banner.setVisible(bool(message))
         self.pause.setText(tr("Продолжить") if state["paused"] else tr("Пауза"))
         counts = state["counts"]
         self.cancel.setEnabled(any(counts.get(k) for k in ("active","wait","error")))
@@ -1950,11 +1982,14 @@ class Window(QMainWindow):
         if self.target or not self.available(m["id"]):
             return
         if on:
-            self.selection[m["id"]] = dict(m,chosen={m["bid"]})
+            selected = self.selection.setdefault(m["id"],dict(m,chosen=set()))
+            selected["chosen"].add(m["bid"])
+            selected.get("farm_ids",set()).discard(m["bid"])
         else:
             selected = self.selection.get(m["id"])
             if selected:
                 selected["chosen"].discard(m["bid"])
+                selected.get("farm_ids",set()).discard(m["bid"])
                 if not selected["chosen"]:
                     self.selection.pop(m["id"])
         self.count.setValue(len(self.selection))
@@ -2101,17 +2136,19 @@ class Window(QMainWindow):
         selected = self.selection.get(key)
         if selected and bid in selected["chosen"]:
             selected["chosen"].remove(bid)
+            selected.get("farm_ids",set()).discard(bid)
             if not selected["chosen"]:
                 del self.selection[key]
         else:
             if not selected:
                 known = self.catalog.get(key)
-                selected = dict(item,chosen=set(),diffs=list(known["diffs"]) if known else [],partial=not known)
+                selected = dict(item,chosen=set(),from_farm=True,diffs=list(known["diffs"]) if known else [],partial=not known)
                 self.selection[key] = selected
             if not any(d[4]==bid for d in selected["diffs"]):
                 selected["diffs"] = [*selected["diffs"],(0,item["stars"],item["bpm"],item["sec"],bid,item["version"])]
                 selected["partial"] = True
             selected["chosen"].add(bid)
+            selected.setdefault("farm_ids",set()).add(bid)
             if selected.get("partial") and key not in self.details_loading:
                 self.details_loading.add(key)
                 def done(data,error):
@@ -2136,7 +2173,9 @@ class Window(QMainWindow):
         available = [m for m in self.visible if self.available(m["id"])]
         on = any(not self.is_selected(m) for m in available)
         if on:
-            self.selection.update((m["id"],dict(m,chosen={m["bid"]})) for m in available if not self.is_selected(m))
+            for m in available:
+                if not self.is_selected(m):
+                    self.selection.setdefault(m["id"],dict(m,chosen=set()))["chosen"].add(m["bid"])
         else:
             for m in available:
                 self.selection.pop(m["id"],None)
@@ -2153,7 +2192,7 @@ class Window(QMainWindow):
             self.send_after_fill = True
             self.autofill()
             return
-        batch = [dict(m,video=self.video.isChecked()) for m in self.selection.values() if self.available(m["id"])]
+        batch = [dict(m,video=self.video.isChecked(),collections=self.collections.isChecked()) for m in self.selection.values() if self.available(m["id"])]
         if not batch:
             return
         e.api("add",batch)
@@ -2169,7 +2208,8 @@ class Window(QMainWindow):
         if not e.library_ready.is_set() or self.scanning:
             self.message.setText(tr("Проверяю карты…") if self.scanning else tr("Укажите папку osu!stable"))
             return
-        e.api("quick",[dict(item,chosen={item["bid"]},video=self.video.isChecked())])
+        e.api("quick",[dict(item,chosen={item["bid"]},video=self.video.isChecked(),
+                            collections=self.collections.isChecked(),farm_ids={item["bid"]} if self.tab==3 else set())])
         if self.selection.pop(key,None):
             self.count.setValue(max(len(self.selection),self.count.value()-1))
         self.refresh_jobs()
@@ -2204,11 +2244,14 @@ def main():
     app.setStyleSheet(STYLE)
     window = Window()
     window.show()
+    watcher = threading.Thread(target=e.collection_worker,daemon=True)
+    watcher.start()
     thread = threading.Thread(target=e.worker,daemon=True)
     thread.start()
     app.exec()
     e.stopping.set()
     thread.join(38)
+    watcher.join(5)
 
 
 if __name__=="__main__":
