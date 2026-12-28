@@ -3,9 +3,7 @@ import sys
 import random
 import threading
 import time
-import json
-import re
-from urllib.request import Request, urlopen
+import updater
 from datetime import date, timedelta
 from pathlib import Path
 from queue import SimpleQueue
@@ -22,25 +20,9 @@ from language import tr
 from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 VPN_HINT = "Если вы в России, попробуйте включить VPN и повторить попытку."
 
-
-def newer_release():
-    request = Request("https://api.github.com/repos/lyamin0/osumap/releases/latest",
-                      headers={"User-Agent":"osumap/"+VERSION})
-    with urlopen(request,timeout=10) as response:
-        release = json.loads(response.read(1024*1024))
-    tag = release["tag_name"]
-    if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+",tag):
-        return None
-    if tuple(map(int,tag[1:].split("."))) <= tuple(map(int,VERSION.split("."))):
-        return None
-    installed = getattr(sys,"frozen",False) and any(Path(sys.executable).parent.glob("unins*.exe"))
-    filename = "osumap-Setup.exe" if installed else "osumap.exe"
-    base = "https://github.com/lyamin0/osumap/releases/"
-    available = any(a["name"]==filename and a["state"]=="uploaded" for a in release["assets"])
-    return tag, base+("download/"+tag+"/"+filename if available else "tag/"+tag)
 
 
 SEARCH_BATCH = 50
@@ -898,6 +880,8 @@ class Window(QMainWindow):
             nav.addWidget(b)
             self.nav[i] = b
         nav.addStretch()
+        self.progress = None
+        self.update_error = ""
         self.release = None
         self.checking = False
         self.update_button = button(tr("Обновления"),self.update_clicked,"link")
@@ -915,45 +899,84 @@ class Window(QMainWindow):
         notice_row.addStretch()
         self.notice_text = label("","active")
         notice_row.addWidget(self.notice_text)
-        notice_row.addWidget(button(tr("Скачать"),self.update_clicked,"link"))
-        notice_row.addWidget(button("×",self.dismiss_release,"link"))
+        self.install_button = button("",self.update_clicked,"link")
+        self.dismiss_button = button("×",self.dismiss_release,"link")
+        notice_row.addWidget(self.install_button)
+        notice_row.addWidget(self.dismiss_button)
         self.body.addWidget(self.notice)
         self.notice.hide()
 
     def dismiss_release(self):
-        self.dismissed_tag = self.release[0]
+        self.dismissed_tag = self.release.tag
         self.notice.hide()
 
     def update_clicked(self):
-        if self.release:
-            QDesktopServices.openUrl(QUrl(self.release[1]))
-        else:
+        if self.checking or self.progress is not None:
+            return
+        if not self.release:
             self.check_release(True)
+            return
+        self.dismissed_tag = None
+        self.update_error = ""
+        self.update_progress(0)
+        def report(percent):
+            self.events.put((self.update_progress,percent,None))
+        def ready(folder,error):
+            if folder:
+                try:
+                    updater.launch(folder,self.release,language.ENGLISH)
+                except OSError as exc:
+                    updater.cleanup(folder)
+                    error = str(exc)
+                else:
+                    self.close()
+                    return
+            self.update_error = error or "Update failed"
+            self.update_progress(None)
+        self.background(lambda:updater.download(self.release,e.DATA,report),ready)
+
+    def update_progress(self,percent,error=None):
+        self.progress = percent
+        self.show_release()
 
     def check_release(self,manual=False):
-        if self.checking:
+        if self.checking or self.progress is not None:
             return
         self.checking = True
-        self.update_button.setEnabled(False)
+        self.show_release()
         if manual:
             self.update_button.setText(tr("Проверяю…"))
         def done(result,error):
             self.checking = False
-            self.update_button.setEnabled(True)
-            if not error:
+            if error is None:
+                if result != self.release:
+                    self.update_error = ""
                 self.release = result
             self.show_release()
             if manual and not self.release:
                 self.update_button.setText(tr("Ошибка сети") if error else tr("Версия актуальна"))
                 QTimer.singleShot(3500,self.show_release)
-        self.background(newer_release,done)
+        self.background(lambda:updater.latest(VERSION),done)
 
     def show_release(self):
+        busy = self.progress is not None
+        self.update_button.setEnabled(not self.checking and not busy)
+        self.install_button.setEnabled(not self.checking)
+        self.install_button.setVisible(not busy)
+        self.dismiss_button.setVisible(not busy)
         if self.release:
-            self.update_button.setText(("Update " if language.ENGLISH else "Обновить ")+self.release[0])
-            self.update_button.setToolTip(tr("Скачать новую версию с GitHub"))
-            self.notice_text.setText(tr("Доступна новая версия osumap")+" "+self.release[0])
-            self.notice.setVisible(self.dismissed_tag!=self.release[0])
+            action = "Update" if language.ENGLISH else "Обновить"
+            self.update_button.setText(action+" "+self.release.tag)
+            self.update_button.setToolTip(tr("Установить обновление и перезапустить osumap"))
+            self.install_button.setText(tr("Повторить") if self.update_error else action)
+            message = tr("Доступна новая версия osumap")+" "+self.release.tag
+            if busy:
+                message = tr("Скачивание обновления")+"  "+str(self.progress)+"%" if self.progress < 100 else tr("Проверка и перезапуск…")
+            elif self.update_error:
+                message = tr("Не удалось обновить osumap.")
+            self.notice_text.setText(message)
+            self.notice_text.setToolTip(self.update_error)
+            self.notice.setVisible(self.dismissed_tag!=self.release.tag)
         else:
             self.notice.hide()
             self.update_button.setText(tr("Обновления"))
@@ -2165,6 +2188,10 @@ def main():
     if not lock.tryLock(0):
         QMessageBox.information(None,"osumap",tr("Приложение уже запущено."))
         return
+    for folder in e.DATA.glob("update-????????"):
+        if (folder/"osumap-updater.exe").is_file() and not folder.is_symlink() and not folder.is_junction() and (
+                time.time()-folder.stat().st_mtime > 86400 or len(list(folder.iterdir())) == 1):
+            updater.cleanup(folder)
     e.initialize()
     fonts = e.ROOT/"assets"/"fonts"
     QFontDatabase.addApplicationFont(str(fonts/"Manrope.ttf"))

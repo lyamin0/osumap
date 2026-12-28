@@ -28,7 +28,7 @@
 2. Let osumap scan your Songs folder. If it cannot find the game, go to **Browse → Filters → osu! folder** and select the folder containing `osu!.exe`.
 3. Click **↓** beside a map to import it in the background. To pick several difficulties, select a row and click its title in **Selected**. Press **Download and import** when ready.
 
-**Updates.** osumap checks GitHub for a stable release at startup and every six hours. Click **Updates** to check manually. When an update is available, download it, close osumap and run the installer or replace the portable EXE.
+**Updates.** osumap checks GitHub for stable releases at startup and every six hours. Click **Updates** to check manually. Click **Update** in the banner to download and verify the file, install it and restart osumap automatically. Portable copies update in place.
 
 **Want exactly 100 maps?** Choose **Quantity**, enter `100` and start the import. osumap keeps your picks and fills the remaining slots from matching sets. With **Most played**, it takes the most popular available sets first. Installed sets are skipped even when you turn off **Hide installed**.
 
