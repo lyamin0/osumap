@@ -22,6 +22,8 @@
 
 ## Get started
 
+> **Using osumap in Russia?** A VPN may speed up searches and downloads. If a request times out, enable your VPN and try again.
+
 1. [Download osumap-Setup.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap-Setup.exe) and choose an installation folder. The wizard offers a desktop shortcut. Python is included. You need **osu!stable** installed on Windows.
 2. Let osumap scan your Songs folder. If it cannot find the game, go to **Browse → Filters → osu! folder** and select the folder containing `osu!.exe`.
 3. Click **↓** beside a map to import it in the background. To pick several difficulties, select a row and click its title in **Selected**. Press **Download and import** when ready.
@@ -41,7 +43,8 @@ Enter length as `1:30` or `90` seconds. PP values are estimates for a 99% full c
 
 ## Downloads and storage
 
-- **Quick import** keeps the list open. It includes the clicked difficulty and any others already selected from the same set.
+- **Quick import** downloads only the difficulty shown on that row. For multiple difficulties, use **Download and import** in the sidebar. Farm ratings include the listed mods. Enable those mods in osu! to compare ratings.
+- **Backup search** retries smaller pages and then [Mino](https://catboy.best/), which sorts the loaded results. If neither service responds, search continues in a bundled snapshot of 2,000 popular sets from [osu.direct](https://osu.direct/). Choose **Retry search** to reconnect. Downloads still require a connection to the mirror.
 - **Queue** shows progress, speed and time remaining. Pause, cancel all, or retry failed downloads. **History** stores up to 5,000 import records.
 - **Video** is off by default. The mirror supplies a full set, then osumap keeps the selected difficulties and shared resources for import.
 - **Local files** live in `%USERPROFILE%\Downloads\osumap` during import. osumap removes the archive once extraction into Songs is verified. Queue and history are stored in `%LOCALAPPDATA%\osumap\queue.sqlite`.

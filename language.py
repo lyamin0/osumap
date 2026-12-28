@@ -2,6 +2,19 @@ from PySide6.QtCore import QSettings
 
 ENGLISH = QSettings("osumap","Desktop").value("language","en") == "en"
 TEXT = {
+    " · Локально, ищу онлайн…":" · Local results, searching online…",
+    "Если вы в России, попробуйте включить VPN и повторить попытку.":"If you're in Russia, try enabling a VPN and retrying.",
+    "Основной каталог недоступен.":"The main catalog is unavailable.",
+    "Не удалось загрузить фарм-карты.":"Could not load farm maps.",
+    "Не удалось скачать карты.":"Beatmap download failed.",
+    " · Локальный каталог":" · Local catalog",
+    "Онлайн-поиск недоступен. Поиск по 2 000 популярным наборам.":"Online search unavailable. Searching 2,000 popular sets.",
+    "Скачать только эту сложность":"Download this difficulty only",
+    "Звёзды в таблице учитывают моды. В osu! их нужно включить вручную.":"Star ratings include the listed mods. Enable them manually in osu!.",
+    " · Резервный каталог":" · Backup catalog",
+    "Сортировка среди загруженных карт":"Sorting loaded results only",
+    "Оба каталога недоступны. Проверьте соединение и повторите поиск.":"Both catalogs are unavailable. Check your connection and retry.",
+    "Сложности в архиве не совпадают с выбором. Импорт остановлен.":"Archive difficulties differ from your selection. Import stopped.",
     "Скачать":"Download","Доступна новая версия osumap":"A new version of osumap is available",
     "Обновления":"Updates","Проверяю…":"Checking…","Ошибка сети":"Network error",
     "Версия актуальна":"Up to date","Скачать новую версию с GitHub":"Download the new version from GitHub",

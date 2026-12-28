@@ -5,6 +5,7 @@ import winreg
 import zipfile
 
 SET_ID = re.compile(rb"(?im)^\s*BeatmapSetID\s*:\s*([1-9]\d*)\s*$")
+BEATMAP_ID = re.compile(rb"(?im)^[ \t]*BeatmapID[ \t]*:[ \t]*([1-9]\d*)[ \t]*\r?$")
 
 
 def detect():
@@ -46,6 +47,11 @@ def songs_path(root):
 def read_id(stream):
     match = SET_ID.search(stream.read(65536))
     return int(match[1]) if match else None
+
+
+def read_beatmap_id(stream):
+    matches = BEATMAP_ID.findall(stream.read(65536))
+    return int(matches[0]) if len(matches)==1 else None
 
 
 def map_files(folder):
@@ -93,7 +99,7 @@ def scan(folder, cache, stopping, imports=None):
     return found, updates
 
 
-def import_complete(archive, key, folders):
+def import_complete(archive, key, folders, choices=None):
     """Confirm extraction in one Songs folder, including all difficulties and audio."""
     with zipfile.ZipFile(archive) as source:
         files = [entry for entry in source.infolist() if not entry.is_dir()]
@@ -107,22 +113,28 @@ def import_complete(archive, key, folders):
                     if not path.is_file() or path.stat().st_size != entry.file_size:
                         break
                 else:
+                    found = set()
                     for entry in maps:
                         with (folder / entry.filename).open("rb") as installed_map:
                             if read_id(installed_map) != key:
                                 break
+                            if choices:
+                                installed_map.seek(0)
+                                found.add(read_beatmap_id(installed_map))
                     else:
-                        return True
+                        if not choices or found==set(choices):
+                            return True
             except FileNotFoundError:
                 continue
     return False
 
 
-def validate(path, key):
+def validate(path, key, choices=None):
     with zipfile.ZipFile(path) as archive:
         if sum(f.file_size for f in archive.infolist()) > 3 * 1024**3:
             raise ValueError("Слишком большой архив")
         ids = set()
+        difficulties = []
         for entry in archive.infolist():
             parts = entry.filename.replace("\\", "/").split("/")
             if not parts[0] or ".." in parts or ":" in entry.filename:
@@ -130,5 +142,10 @@ def validate(path, key):
             if entry.filename.lower().endswith(".osu"):
                 with archive.open(entry) as stream:
                     ids.add(read_id(stream))
+                    if choices:
+                        stream.seek(0)
+                        difficulties.append(read_beatmap_id(stream))
+        if choices and (ids!={key} or set(difficulties)!=set(choices) or len(difficulties)!=len(set(choices))):
+            raise ValueError("Сложности в архиве не совпадают с выбором. Импорт остановлен.")
         if ids - {None} != {key} or archive.testzip():
             raise ValueError("Не совпадает ID набора или повреждён архив")

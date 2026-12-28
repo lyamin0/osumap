@@ -22,7 +22,8 @@ from language import tr
 from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
+VPN_HINT = "Если вы в России, попробуйте включить VPN и повторить попытку."
 
 
 def newer_release():
@@ -442,9 +443,10 @@ class Songs(QAbstractTableModel):
                 return tr("Установлено") if role!=Qt.DisplayRole else "done"
             if key in self.owner.pending:
                 return tr("В очереди") if role!=Qt.DisplayRole else "queued"
-            return tr("Скачать и открыть в osu!") if role!=Qt.DisplayRole else "download"
+            return (tr("Скачать только эту сложность")+" · "+m["version"]+" · #"+str(m["bid"])) if role!=Qt.DisplayRole else "download"
         if self.basket and col==1 and role==Qt.ToolTipRole:
-            return tr("Выбрать сложности")
+            names = [f"{d[1]:.2f} ★ · {d[5]} · #{d[4]}" for d in m["diffs"] if d[4] in m["chosen"]]
+            return tr("Выбрать сложности")+"\n"+"\n".join(names)
         if self.basket and col==2:
             return tr("Убрать из подборки") if role!=Qt.DisplayRole else "×"
         if role==Qt.ToolTipRole:
@@ -454,10 +456,16 @@ class Songs(QAbstractTableModel):
                 return m["title"]+" · "+m["artist"]
             if self.queue:
                 return tr(m.get("reason")) or m["title"]
-            return f"{m['title']} · {m['artist']} · {m['author']}\n{m['sec']//60}:{m['sec']%60:02} · {round(m['bpm'])} BPM · 99% FC NM"
+            return f"{m['title']} · {m['artist']} · {m['author']}\n{m['version']} · #{m['bid']}\n{m['sec']//60}:{m['sec']%60:02} · {round(m['bpm'])} BPM · 99% FC NM"
         if self.basket:
             if col==1:
                 total = "…" if m.get("partial") else str(len(m["diffs"]))
+                if len(m["chosen"])==1:
+                    diff = next((d for d in m["diffs"] if d[4] in m["chosen"]),None)
+                    if diff:
+                        mod = (" "+pp.mods_text(m["mods"]) if m.get("partial") and m.get("mods") else
+                               " NM" if m.get("farm") else "")
+                        return m["title"]+"\n"+f"{diff[1]:.2f} ★{mod} · {duration_text(diff[3])} ▼  {diff[5]}"
                 return m["title"]+"\n"+duration_text(m["sec"])+"  ·  "+str(len(m["chosen"]))+"/"+total+" ▼  ·  "+m["artist"]
             return ""
         if m.get("history"):
@@ -468,7 +476,8 @@ class Songs(QAbstractTableModel):
             return {0:"☑" if checked else "☐" if self.owner.available(key) else "",
                     2:m["title"]+"\n"+m["artist"]+" · "+m["version"],
                     3:f"{m['pp']} pp",4:pp.mods_text(m["mods"]),5:duration_text(m["sec"]),
-                    6:f"★ {m['stars']:.2f}",7:str(m["bpm"]),8:fmt(m["passes"])}.get(col,"")
+                    6:f"★ {m['stars']:.2f}"+("\n"+pp.mods_text(m["mods"]) if m["mods"] else ""),
+                    7:str(m["bpm"]),8:fmt(m["passes"])}.get(col,"")
         if col==2:
             artist = m["artist"]
             if not self.queue:
@@ -477,7 +486,7 @@ class Songs(QAbstractTableModel):
                     author = tr("Установлено")
                 elif key in self.owner.pending:
                     author = tr("В очереди")
-                artist += "  ·  "+author
+                artist += "  ·  "+author+"  ·  "+m["version"]
             return m["title"]+"\n"+artist
         if self.queue:
             state = m["state"]
@@ -489,7 +498,7 @@ class Songs(QAbstractTableModel):
                 return {"sent":tr("Передать ещё"),"active":""}.get(state,tr("Убрать"))
             return ""
         if col==0 and self.owner.available(key):
-            return "☑" if key in self.owner.selection else "☐"
+            return "☑" if self.owner.is_selected(m) else "☐"
         if col==3:
             value = self.owner.pp_values.get(m["bid"])
             points = f"{value} pp" if value is not None else "— pp"
@@ -528,7 +537,10 @@ class SongDelegate(QStyledItemDelegate):
         font.setPixelSize(13)
         painter.setFont(font)
         painter.setPen(QColor("#c4c0ce"))
+        chosen = self.parent().model().owner.selection.get(item["id"],{}).get("chosen",())
         for i,(mode,stars,bpm,sec,bid,name) in enumerate(sorted(item["diffs"],key=lambda d:d[1],reverse=True)):
+            painter.setPen(QColor("#f3b1bb" if bid in chosen else "#c4c0ce"))
+            painter.drawText(10,rect.top()+96+i*26,"☑" if bid in chosen else "☐")
             ar,od,cs,combo = item.get("details",{}).get(bid,("—",)*4)
             fields = f"{stars:.2f} ★    AR {ar}    OD {od}    CS {cs}    {sec//60}:{sec%60:02}    {combo}×"
             title = painter.fontMetrics().elidedText(name,Qt.ElideRight,rect.width()-10)
@@ -542,8 +554,8 @@ class SongDelegate(QStyledItemDelegate):
         col = index.column()
         key = model.rows[index.row()]["id"]
         selected = not model.queue and not model.basket and key in model.owner.selection
-        if model.rows[index.row()].get("farm") and selected:
-            selected = model.rows[index.row()]["bid"] in model.owner.selection[key]["chosen"]
+        if selected and "bid" in model.rows[index.row()]:
+            selected = model.owner.is_selected(model.rows[index.row()])
         hover = view.hovered==index.row()
         base = "#1e1e25" if model.basket else "#141419"
         if selected:
@@ -670,6 +682,20 @@ class SongList(QTableView):
     def resizeEvent(self,event):
         super().resizeEvent(event)
         self.resize_columns()
+
+    def mouseReleaseEvent(self,event):
+        # The detail lines share one Qt row. Route clicks by their vertical offset.
+        self.detail_line = None
+        point = event.position().toPoint()
+        row = self.rowAt(point.y())
+        if row>=0 and not self.model().basket and self.model().owner.tab==0:
+            offset = point.y()-self.rowViewportPosition(row)-78
+            if offset>=0:
+                self.detail_line = offset//26
+        try:
+            super().mouseReleaseEvent(event)
+        finally:
+            self.detail_line = None
 
     def paintEvent(self,event):
         super().paintEvent(event)
@@ -804,6 +830,10 @@ class Window(QMainWindow):
         self.search_timeout.timeout.connect(self.search_timed_out)
         self.busy = self.scanning = self.exhausted = False
         self.catalog = {}
+        self.preview = None
+        self.preview_timer = QTimer(self)
+        self.preview_timer.setSingleShot(True)
+        self.preview_timer.timeout.connect(self.preview_local)
         self.selection = {}
         self.filtered = []
         self.jobs = []
@@ -811,6 +841,9 @@ class Window(QMainWindow):
         self.query = ""
         self.popular = False
         self.catalog_sort = None
+        self.catalog_index = 0
+        self.offline_until = 0
+        self.catalog_error = ""
         self.catalog_filters = None
         self.generation = 0
         self.send_after_fill = False
@@ -1095,6 +1128,10 @@ class Window(QMainWindow):
         layout.addWidget(self.actions)
         self.transfer = label("","sub")
         layout.addWidget(self.transfer)
+        self.connection_hint = label("","active")
+        self.connection_hint.setWordWrap(True)
+        self.connection_hint.hide()
+        layout.addWidget(self.connection_hint)
         self.table = SongList(self)
         self.table.verticalScrollBar().valueChanged.connect(self.scrolled)
         self.table.verticalScrollBar().valueChanged.connect(self.request_pp)
@@ -1262,7 +1299,7 @@ class Window(QMainWindow):
 
     def draw_basket(self):
         keys = list(self.selection)
-        if keys!=self.basket_keys:
+        if keys!=self.basket_keys or any(self.selection[k] is not row for k,row in zip(keys,self.basket.model().rows)):
             self.basket_keys = keys
             self.basket.display(list(self.selection.values()))
 
@@ -1450,7 +1487,8 @@ class Window(QMainWindow):
         days = self.min_days.value()
         cutoff = (date.today()-timedelta(days=days)).isoformat()
         rows = []
-        for key,item in self.catalog.items():
+        source = self.catalog if self.preview is None else self.preview
+        for key,item in source.items():
             if (item.get("plays") or 0)<minimum:
                 continue
             if days and (not item.get("submitted") or item["submitted"]>cutoff):
@@ -1479,6 +1517,10 @@ class Window(QMainWindow):
 
     def start_search(self):
         self.generation += 1
+        self.preview_timer.stop()
+        self.preview = None
+        if self.catalog_index!=e.SMALL_PAGE:
+            self.catalog_index = 0
         self.busy = False
         self.popular = self.sort.currentIndex() in HEADER_SORTS[4]
         self.catalog_sort = CATALOG_SORTS.get(self.sort.currentIndex())
@@ -1493,8 +1535,24 @@ class Window(QMainWindow):
         self.catalog.clear()
         self.filtered.clear()
         self.exhausted = False
+        if time.monotonic()<self.offline_until:
+            self.use_local_catalog(self.catalog_error)
+            return
         self.render()
         self.load()
+
+    def preview_local(self):
+        if not self.busy or self.offset or self.target or self.tab!=0:
+            return
+        try:
+            self.preview = {m["id"]:m for m in e.local_search(self.query)}
+        except (OSError,ValueError,KeyError,EOFError):
+            return
+        self.filter()
+        if self.filtered:
+            self.render()
+        else:
+            self.preview = None
 
     def load_more(self):
         self.batch_start = self.offset
@@ -1532,9 +1590,26 @@ class Window(QMainWindow):
 
     def search_timed_out(self):
         self.generation += 1
-        self.received(None,tr("Время ожидания истекло."))
+        self.offline_until = time.monotonic()+180
+        self.use_local_catalog(tr("Время ожидания истекло."))
+
+    def use_local_catalog(self,reason):
+        self.search_timeout.stop()
+        self.fetch_timer.stop()
+        self.catalog_error = reason
+        try:
+            rows = e.local_search(self.query)
+        except (OSError,ValueError,KeyError,EOFError):
+            self.received(None,e.CATALOG_ERROR)
+            return
+        self.catalog_index = e.LOCAL
+        self.received(rows,None)
 
     def retry_loading(self):
+        if self.catalog_index==e.LOCAL:
+            self.offline_until = 0
+            self.start_search()
+            return
         self.failed = False
         self.load()
 
@@ -1544,17 +1619,30 @@ class Window(QMainWindow):
         self.busy = True
         self.failed = False
         self.fetch_timer.stop()
-        self.search_timeout.start(30000)
+        self.search_timeout.start(18000)
+        if not self.offset and not self.target:
+            self.preview_timer.start(600)
         self.table.viewport().update()
         if self.tab==0:
             self.message.setText(tr("Загружаю результаты…") if self.filtered else "")
         self.update_buttons()
         params = dict(query=self.query,offset=self.offset,sort=self.catalog_sort,**self.catalog_filters)
         generation = self.generation
-        self.background(lambda:e.search(params),
-                        lambda data,error:self.received(data,error) if generation==self.generation else None)
+        preferred = self.catalog_index
+        def done(result,error):
+            if generation!=self.generation:
+                return
+            if error:
+                self.offline_until = time.monotonic()+180
+                self.use_local_catalog(error)
+                return
+            rows,self.catalog_index = result
+            self.received(rows,None)
+        self.background(lambda:e.search_page(params,preferred),done)
 
     def received(self,data,error):
+        self.preview_timer.stop()
+        self.preview = None
         self.search_timeout.stop()
         self.busy = False
         self.failed = bool(error)
@@ -1567,7 +1655,8 @@ class Window(QMainWindow):
             before = len(self.catalog)
             self.catalog.update((m["id"],m) for m in data)
             self.offset += len(data)
-            self.exhausted = len(data)<100 or len(self.catalog)==before
+            page_size = e.SMALL_SIZE if self.catalog_index==e.SMALL_PAGE else e.PAGE_SIZE
+            self.exhausted = self.catalog_index==e.LOCAL or len(data)<page_size or len(self.catalog)==before
             self.filter()
             if self.tab==0:
                 self.message.clear()
@@ -1674,6 +1763,17 @@ class Window(QMainWindow):
             self.transition.start()
             self.ensure_results()
 
+    def update_connection_hint(self):
+        prefix = ""
+        if self.tab==0 and (self.failed or self.catalog_index in (1,e.LOCAL)):
+            prefix = tr("Основной каталог недоступен.")
+        elif self.tab==3 and self.farm is None and not self.farm_loading:
+            prefix = tr("Не удалось загрузить фарм-карты.")
+        elif self.tab==2 and any(job["state"]=="error" and e.network_failure(job["reason"]) for job in self.jobs):
+            prefix = tr("Не удалось скачать карты.")
+        self.connection_hint.setText(prefix+" "+tr(VPN_HINT) if prefix else "")
+        self.connection_hint.setVisible(bool(prefix))
+
     def refresh_jobs(self):
         state = e.api("jobs",{})
         self.pause.setText(tr("Продолжить") if state["paused"] else tr("Пауза"))
@@ -1693,6 +1793,9 @@ class Window(QMainWindow):
             self.scan()
         self.nav[2].setText(tr("Очередь    ") + fmt(sum(counts.get(k,0) for k in ["wait","active","error","sent"])))
         self.jobs = [dict(id=k,title=t,artist=a,state=s,reason=r) for k,t,a,s,r in state["jobs"]]
+        if self.tab in (0,3) and any(j["id"] in self.pending and j["state"]=="error"
+                                   and e.network_failure(j["reason"]) for j in self.jobs):
+            self.message.setText(tr("Не удалось скачать карты.")+" "+tr(VPN_HINT))
         pending = {j["id"] for j in self.jobs if j["state"] in ("sent","active","wait")}
         changed = pending != self.pending
         self.pending = pending
@@ -1726,7 +1829,7 @@ class Window(QMainWindow):
         wanted = self.count.value()
         extra = wanted-count
         if self.tab==3:
-            self.explain.setText(tr("Нажмите на название, чтобы выбрать сложности."))
+            self.explain.setText(tr("Звёзды в таблице учитывают моды. В osu! их нужно включить вручную."))
         elif extra<0:
             self.explain.setText(tr("Уберите лишние карты из списка или увеличьте количество."))
         elif self.popular and (extra or not count):
@@ -1739,15 +1842,16 @@ class Window(QMainWindow):
             self.explain.setText(tr("Увеличьте количество, чтобы дополнить подборку."))
         else:
             self.explain.setText(tr("Если ничего не выбрано, карты добавятся случайным образом."))
-        self.send.setEnabled(bool(wanted and extra>=0 and ready and not self.target and not self.busy and (self.tab!=3 or not extra)))
+        self.send.setEnabled(bool(wanted and extra>=0 and ready and not self.target and (not self.busy or not extra) and (self.tab!=3 or not extra)))
         self.clear.setEnabled(bool((count or wanted) and not self.target))
         self.fill.setText(tr("Остановить подбор") if self.target else tr("Подобрать случайно") if not count and not self.popular else tr("Дополнить подборку"))
         self.fill.setVisible(self.tab!=3 and bool(self.target or extra>0))
         self.fill.setEnabled(bool(self.target or (ready and not self.busy)))
-        self.retry_search.setVisible(self.failed and self.tab==0)
+        self.retry_search.setVisible((self.failed or self.catalog_index==e.LOCAL) and self.tab==0)
+        self.retry_search.setEnabled(not self.target and not self.busy)
         self.more.setVisible(self.tab==0 and not self.failed and not self.exhausted)
         self.more.setEnabled(not self.busy and not self.target)
-        self.find.setEnabled(not self.busy and not self.target)
+        self.find.setEnabled(not self.target and (not self.busy or self.preview is not None))
         self.all.setEnabled(bool(ready and self.filtered and not self.target))
         for w in [*self.filters,self.reset,self.sort,self.count,self.method,self.input]:
             w.setEnabled(not self.target)
@@ -1758,12 +1862,21 @@ class Window(QMainWindow):
         self.update_summary()
 
     def render(self):
+        self.update_connection_hint()
         queue = self.tab==2
         data = (self.filtered,list(self.selection.values()),self.jobs,self.farm_rows,self.history)[self.tab]
         if self.tab==3:
             self.farm_label.setText(tr("Фарм"))
         if self.tab==0:
-            self.hint.setText(f"{fmt(len(data))} / {fmt(len(self.catalog))}")
+            suffix = {1:tr(" · Резервный каталог"),e.LOCAL:tr(" · Локальный каталог")}.get(self.catalog_index,"")
+            if self.preview is not None:
+                self.hint.setText(fmt(len(data))+tr(" · Локально, ищу онлайн…"))
+            else:
+                self.hint.setText(f"{fmt(len(data))} / {fmt(len(self.catalog))}"+suffix)
+            if self.catalog_index==e.LOCAL:
+                self.hint.setToolTip(tr("Онлайн-поиск недоступен. Поиск по 2 000 популярным наборам.")+"\n"+self.catalog_error)
+            else:
+                self.hint.setToolTip(tr("Сортировка среди загруженных карт") if self.catalog_index==1 else "")
         else:
             self.hint.setText(fmt(len(data)))
         self.visible = data
@@ -1806,19 +1919,41 @@ class Window(QMainWindow):
             self.basket.viewport().update()
         reply.finished.connect(received)
 
+    def is_selected(self,m):
+        selected = self.selection.get(m["id"])
+        return selected is not None and m["bid"] in selected["chosen"]
+
     def set_selected(self,m,on):
         if self.target or not self.available(m["id"]):
             return
         if on:
             self.selection[m["id"]] = dict(m,chosen={m["bid"]})
         else:
-            self.selection.pop(m["id"],None)
+            selected = self.selection.get(m["id"])
+            if selected:
+                selected["chosen"].discard(m["bid"])
+                if not selected["chosen"]:
+                    self.selection.pop(m["id"])
         self.count.setValue(len(self.selection))
 
     def click(self,i,col):
         m = self.visible[i]
         key = m["id"]
-        if col==self.table.model().columnCount()-1:
+        line = getattr(self.table,"detail_line",None)
+        if self.tab==0 and key in self.expanded and line is not None:
+            if self.target or not self.available(key) or line>=len(m["diffs"]):
+                return
+            _,stars,bpm,sec,bid,name = sorted(m["diffs"],key=lambda d:d[1],reverse=True)[line]
+            selected = self.selection.get(key)
+            if selected:
+                self.toggle_difficulty(selected,bid,bid not in selected["chosen"])
+                if not selected["chosen"]:
+                    self.selection.pop(key)
+                    self.count.setValue(len(self.selection))
+            else:
+                self.set_selected(dict(m,stars=stars,bpm=bpm,sec=sec,bid=bid,version=name),True)
+            self.selection_changed()
+        elif col==self.table.model().columnCount()-1:
             self.open_site(key)
         elif col==9 and self.tab in (0,3):
             self.quick_download(m)
@@ -1836,7 +1971,7 @@ class Window(QMainWindow):
             if col==4 and m["state"]!="active":
                 self.command("resend" if m["state"]=="sent" else "remove",key)
         else:
-            self.set_selected(m,key not in self.selection)
+            self.set_selected(m,not self.is_selected(m))
             self.selection_changed()
 
     def selection_changed(self):
@@ -1844,7 +1979,7 @@ class Window(QMainWindow):
         self.draw_basket()
         self.basket.viewport().update()
         if self.tab==0:
-            all_selected = bool(self.visible) and all(m["id"] in self.selection or not self.available(m["id"]) for m in self.visible)
+            all_selected = bool(self.visible) and all(self.is_selected(m) or not self.available(m["id"]) for m in self.visible)
             self.all.setText(tr("Снять выбор") if all_selected else tr("Выбрать загруженные"))
 
     def request_pp(self):
@@ -1885,6 +2020,7 @@ class Window(QMainWindow):
         self.farm_loading = False
         if error:
             if self.tab==3:
+                self.update_connection_hint()
                 self.message.clear()
                 self.table.viewport().update()
             return
@@ -1968,15 +2104,16 @@ class Window(QMainWindow):
                     else:
                         self.message.setText(tr("Не удалось получить все сложности."))
                     self.basket.viewport().update()
-                self.background(lambda:e.get_set(key),done)
+                preferred = self.catalog_index
+                self.background(lambda:e.get_set(key,preferred),done)
         self.count.setValue(len(self.selection))
         self.selection_changed()
 
     def select_loaded(self):
         available = [m for m in self.visible if self.available(m["id"])]
-        on = any(m["id"] not in self.selection for m in available)
+        on = any(not self.is_selected(m) for m in available)
         if on:
-            self.selection.update((m["id"],dict(m,chosen={m["bid"]})) for m in available if m["id"] not in self.selection)
+            self.selection.update((m["id"],dict(m,chosen={m["bid"]})) for m in available if not self.is_selected(m))
         else:
             for m in available:
                 self.selection.pop(m["id"],None)
@@ -2009,9 +2146,7 @@ class Window(QMainWindow):
         if not e.library_ready.is_set() or self.scanning:
             self.message.setText(tr("Проверяю карты…") if self.scanning else tr("Укажите папку osu!stable"))
             return
-        selected = self.selection.get(key)
-        chosen = (selected["chosen"] if selected else set()) | {item["bid"]}
-        e.api("quick",[dict(item,chosen=chosen,video=self.video.isChecked())])
+        e.api("quick",[dict(item,chosen={item["bid"]},video=self.video.isChecked())])
         if self.selection.pop(key,None):
             self.count.setValue(max(len(self.selection),self.count.value()-1))
         self.refresh_jobs()

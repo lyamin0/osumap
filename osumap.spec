@@ -6,7 +6,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('LICENSE', '.'), ('assets/fonts', 'assets/fonts'),
-           ('assets/osumap.ico', 'assets')],
+           ('assets/osumap.ico', 'assets'), ('assets/catalog.json.gz', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

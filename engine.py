@@ -2,14 +2,17 @@ import ctypes
 import sys
 import json
 from contextlib import closing
-from library_osu import detect, songs_path, scan, validate, import_complete
+from library_osu import detect, songs_path, scan, validate, import_complete, read_beatmap_id
+import gzip
+import io
+from functools import lru_cache
+from http.client import HTTPException
 import os
 import sqlite3
 import subprocess
 import threading
 import zipfile
 import hashlib
-import re
 import time
 from pathlib import Path
 from urllib.parse import urlencode
@@ -20,6 +23,8 @@ ROOT = Path(__file__).parent
 DATA = Path(os.environ["LOCALAPPDATA"]) / "osumap"
 OUTPUT = Path.home() / "Downloads" / "osumap"
 HEADERS = {"User-Agent": "osumap/1.0 (Windows)"}
+POLL_INTERVAL = 0.5
+MIN_START_INTERVAL = 2.5
 paused = threading.Event()
 stopping = threading.Event()
 progress = {}
@@ -64,7 +69,7 @@ def finish_import(key, folders, expected, choices, video):
         info = archive.stat()
         if expected and expected != (info.st_mtime_ns,info.st_size):
             return "done", "Архив изменился после передачи игре и сохранён."
-        if not import_complete(archive,key,folders):
+        if not import_complete(archive,key,folders,choices):
             return "sent", "Ожидается завершение импорта в Songs."
         if archive.stat() != info:
             return "sent", "Архив занят. Повторим проверку."
@@ -127,7 +132,7 @@ def deliver(key, choices=None, cancel=None, video=False):
         raise InterruptedError()
     download(key,choices,cancel,video)
     path = archive_path(key, choices,video)
-    validate(path,key)
+    validate(path,key,choices)
     if key in installed:
         return "done"
     check_cancel(cancel)
@@ -156,33 +161,115 @@ def connect():
     return sqlite3.connect(DATA / "queue.sqlite", timeout=15)
 
 
-def search(params):
-    options = {"q": params["query"][:200], "offset": int(params["offset"]), "amount": 100}
+CATALOGS = ("https://osu.direct/api", "https://catboy.best/api")
+SMALL_PAGE = 2
+LOCAL = 3
+PAGE_SIZE = 100
+SMALL_SIZE = 5
+CATALOG_ERROR = "Оба каталога недоступны. Проверьте соединение и повторите поиск."
+
+
+def catalog_json(url,timeout):
+    request = Request(url,headers={**HEADERS,"Accept-Encoding":"gzip"})
+    limit = 16*1024**2
+    with urlopen(request,timeout=timeout) as response:
+        raw = response.read(limit+1)
+        if response.headers.get("Content-Encoding","").lower()=="gzip":
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                raw = stream.read(limit+1)
+        if len(raw)>limit:
+            raise ValueError("Каталог вернул неожиданный ответ")
+        return json.loads(raw)
+
+
+def catalog_request(path,parse,preferred=0,search=False):
+    order = [0,SMALL_PAGE,1] if search else [0,1]
+    if preferred in order:
+        order.remove(preferred)
+        order.insert(0,preferred)
+    failures = []
+    for index in order:
+        host = CATALOGS[1 if index==1 else 0]
+        try:
+            data = catalog_json(host+path(index),5 if search else 9)
+            return parse(data),index
+        except (OSError,HTTPException,EOFError,ValueError,TypeError,KeyError) as error:
+            cause = getattr(error,"reason",error)
+            reason = f"HTTP {error.code}" if isinstance(error,HTTPError) else type(cause).__name__
+            failures.append(f"{host.split('/')[2]}: {reason}")
+    raise ConnectionError(" · ".join(failures))
+
+
+@lru_cache(maxsize=1)
+def local_catalog():
+    with gzip.open(ROOT/"assets"/"catalog.json.gz","rt",encoding="utf8") as file:
+        rows = json.load(file)
+    for item in rows:
+        item["details"] = {int(k):v for k,v in item["details"].items()}
+    return {item["id"]:item for item in rows}
+
+
+def local_search(query):
+    words = query.casefold().split()
+    rows = local_catalog().values()
+    if not words:
+        return list(rows)
+    result = []
+    for item in rows:
+        text = " ".join((item["artist"],item["title"],item["author"],str(item["id"]),
+                         *(d[5] for d in item["diffs"]))).casefold()
+        if all(word in text for word in words):
+            result.append(item)
+    return result
+
+
+def search_page(params,preferred=0):
+    options = {"q": params["query"][:200], "offset": int(params["offset"]), "amount": PAGE_SIZE}
     if params.get("sort"):
         options["sort"] = params["sort"]
     if params.get("statuses"):
         options["status"] = ",".join(map(str, params["statuses"]))
     if params.get("mode") is not None:
         options["mode"] = params["mode"]
-    query = urlencode(options)
-    with urlopen(Request("https://osu.direct/api/search?" + query, headers=HEADERS), timeout=25) as response:
-        rows = json.load(response)
-    if not isinstance(rows, list):
-        raise ValueError("Каталог вернул неожиданный ответ")
-    return [parse_set(row) for row in rows]
+    def path(index):
+        opts = options.copy()
+        if index==SMALL_PAGE:
+            opts["amount"] = SMALL_SIZE
+        elif index==1:
+            # Mino ignores osu.direct sorting and takes only one status.
+            opts.pop("sort",None)
+            if len(params.get("statuses") or ())>1:
+                opts.pop("status",None)
+        return "/search?"+urlencode(opts)
+    def parse(rows):
+        if not isinstance(rows,list):
+            raise ValueError("Каталог вернул неожиданный ответ")
+        return [parse_set(row) for row in rows]
+    return catalog_request(path,parse,preferred,search=True)
 
 
-def get_set(key):
-    with urlopen(Request(f"https://osu.direct/api/s/{int(key)}", headers=HEADERS), timeout=20) as response:
-        return parse_set(json.load(response))
+def search(params):
+    return search_page(params)[0]
+
+
+def get_set(key,preferred=0):
+    if preferred==LOCAL and key in local_catalog():
+        return local_catalog()[key]
+    def parse(row):
+        item = parse_set(row)
+        if item["id"]!=key:
+            raise ValueError("Каталог вернул неожиданный ответ")
+        return item
+    return catalog_request(lambda _:f"/s/{int(key)}",parse,preferred)[0]
 
 
 def parse_set(row):
     key = int(row["SetID"])
     children = row.get("ChildrenBeatmaps") or []
-    diffs = [(d["Mode"], d["DifficultyRating"], d["BPM"], d["TotalLength"],
-              d["BeatmapID"], d["DiffName"]) for d in children if d.get("DifficultyRating") is not None]
-    details = {d["BeatmapID"]: (d.get("AR"), d.get("OD"), d.get("CS"), d.get("MaxCombo"))
+    diffs = [(int(d["Mode"]),float(d["DifficultyRating"]),float(d["BPM"]),int(d["TotalLength"]),
+              int(d["BeatmapID"]),d["DiffName"]) for d in children if d.get("DifficultyRating") is not None
+             and int(d.get("ParentSetID",key))==key and int(d["BeatmapID"])>0]
+    details = {int(d["BeatmapID"]): (d.get("AR"), d.get("OD"), d.get("CS"), d.get("MaxCombo"))
                for d in children}
     plays = [d.get("Playcount") for d in children]
     return dict(id=key, artist=row["Artist"], title=row["Title"], author=row["Creator"],
@@ -201,10 +288,10 @@ def restrict_archive(source, target, choices, cancel, video=False):
                 continue
             if entry.filename.lower().endswith(".osu"):
                 with src.open(entry) as stream:
-                    match = re.search(rb"(?im)^BeatmapID\s*:\s*(\d+)\s*$",stream.read(65536))
-                if not match or int(match[1]) not in wanted:
+                    bid = read_beatmap_id(stream)
+                if bid not in wanted:
                     continue
-                found.add(int(match[1]))
+                found.add(bid)
             with src.open(entry) as reader, dst.open(entry.filename,"w") as writer:
                 while data := reader.read(131072):
                     check_cancel(cancel)
@@ -260,10 +347,17 @@ def download(key,choices=None,cancel=None,video=False):
         started_at.pop(key, None)
 
 
+def network_failure(reason):
+    text = (reason or "").lower()
+    return text.startswith(("http 403","http 408","http 451","http 5","<urlopen error",
+                            "загрузка прервалась","incompleteread","remote end closed")) or any(
+        word in text for word in ("timed out","winerror 10054","winerror 10060","connection reset"))
+
+
 def worker():
     global active_cancel,quick_cancel
     with closing(connect()) as db:
-        while not stopping.wait(0.5):
+        while not stopping.wait(POLL_INTERVAL):
             with queue_lock, db:
                 if not library_ready.is_set():
                     continue
@@ -286,8 +380,11 @@ def worker():
                 active_cancel = cancel = threading.Event()
                 quick_cancel = cancel if quick is not None else None
             state, reason, delay = "done", "", 2
+            start = time.monotonic()
             try:
                 state = deliver(key,json.loads(raw) if raw else None,cancel,bool(video))
+                # Count transfer time towards the interval between starts.
+                delay = max(0, MIN_START_INTERVAL-POLL_INTERVAL-(time.monotonic()-start))
             except InterruptedError:
                 state = "wait"
             except HTTPError as exc:
@@ -332,7 +429,12 @@ def transfer_stats(counts):
         fraction = min(1,received/size) if size else 0
         samples = completed_sizes[:] or ([size] if size else [])
         if speed and size and samples:
-            eta = round((max(0,size-received) + waiting*sum(samples)/len(samples))/speed + 2*waiting)
+            remaining = max(0,size-received)/speed
+            if waiting:
+                typical = sum(samples)/len(samples)/speed
+                remaining = max(remaining+POLL_INTERVAL,MIN_START_INTERVAL-(time.monotonic()-start))
+                remaining += (waiting-1)*max(MIN_START_INTERVAL,typical+POLL_INTERVAL)+typical
+            eta = round(remaining)
     return dict(total=total,finished=finished,percent=round(100*(finished+fraction)/max(1,total)),
                 speed=speed,eta=eta)
 

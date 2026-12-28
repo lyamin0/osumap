@@ -36,7 +36,7 @@ jobs:
           from PyInstaller.archive.readers import CArchiveReader
 
           archive = CArchiveReader('dist/osumap.exe')
-          for name in ('LICENSE', 'assets/osumap.ico', 'assets/fonts/Inter.ttf',
+          for name in ('LICENSE', 'assets/osumap.ico', 'assets/catalog.json.gz', 'assets/fonts/Inter.ttf',
                        'assets/fonts/Manrope.ttf', 'assets/fonts/Inter-OFL.txt',
                        'assets/fonts/Manrope-OFL.txt'):
               path = Path(name)
@@ -61,6 +61,7 @@ jobs:
           path: |
             dist/osumap.exe
             release/osumap-Setup.exe
+            docs/releases/*.md
           retention-days: 2
 
   release:
@@ -77,8 +78,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum release/osumap-Setup.exe dist/osumap.exe > SHA256SUMS.txt
+          sha256sum release/osumap-Setup.exe dist/osumap.exe | sed 's@  .*/@  @' > SHA256SUMS.txt
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ ! -f "$notes" ]; then
+            notes=release-notes.md
+            echo 'Run **osumap-Setup.exe** for the installation wizard, or **osumap.exe** for the portable version. Both builds are unsigned.' > "$notes"
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "osumap $GITHUB_REF_NAME · Windows x64" \
-            --notes "Run **osumap-Setup.exe** for the installation wizard, or **osumap.exe** for the portable version. Both builds are unsigned." \
+            --notes-file "$notes" \
             release/osumap-Setup.exe dist/osumap.exe SHA256SUMS.txt
