@@ -3,6 +3,7 @@ import osu_collections
 import sys
 import json
 from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import ssl
 import urllib3
 from urllib.request import getproxies
@@ -203,12 +204,14 @@ def connect():
     return sqlite3.connect(DATA / "queue.sqlite", timeout=15)
 
 
-CATALOGS = ("https://osu.direct/api", "https://catboy.best/api")
 SMALL_PAGE = 2
 LOCAL = 3
+SAYOBOT = 4
+CATALOGS = {0:"https://osu.direct/api", 1:"https://catboy.best/api/v2", SAYOBOT:"https://api.sayobot.cn"}
 PAGE_SIZE = 100
 SMALL_SIZE = 5
-CATALOG_ERROR = "Оба каталога недоступны. Проверьте соединение и повторите поиск."
+LOCAL_SIZE = 500
+CATALOG_ERROR = "Каталоги недоступны. Проверьте соединение и повторите поиск."
 
 
 def catalog_json(url,timeout):
@@ -225,16 +228,16 @@ def catalog_json(url,timeout):
 
 
 def catalog_request(path,parse,preferred=0,search=False):
-    order = [0,SMALL_PAGE,1] if search else [0,1]
+    order = [0,SAYOBOT,1,SMALL_PAGE] if search else [0,1,SAYOBOT]
     if preferred in order:
         order.remove(preferred)
         order.insert(0,preferred)
     failures = []
     for index in order:
-        host = CATALOGS[1 if index==1 else 0]
+        host = CATALOGS[0 if index==SMALL_PAGE else index]
         try:
-            data = catalog_json(host+path(index),5 if search else 9)
-            return parse(data),index
+            data = catalog_json(host+path(index),4 if search else 6)
+            return parse(data,index),index
         except (OSError,HTTPException,EOFError,ValueError,TypeError,KeyError) as error:
             cause = getattr(error,"reason",error)
             reason = f"HTTP {error.code}" if isinstance(error,HTTPError) else type(cause).__name__
@@ -242,30 +245,115 @@ def catalog_request(path,parse,preferred=0,search=False):
     raise ConnectionError(" · ".join(failures))
 
 
+catalog_lock = threading.Lock()
+
+
 @lru_cache(maxsize=1)
+def read_catalog():
+    # Set ID -> [status, mode bits, plays, favourites, date, casefolded search text, JSON].
+    with gzip.open(ROOT/"assets"/"catalog.json.gz","rb") as file:
+        return json.load(file)
+
+
 def local_catalog():
-    with gzip.open(ROOT/"assets"/"catalog.json.gz","rt",encoding="utf8") as file:
-        rows = json.load(file)
-    for item in rows:
-        item["details"] = {int(k):v for k,v in item["details"].items()}
-    return {item["id"]:item for item in rows}
+    # Preview and offline fallback may start together on the first search.
+    with catalog_lock:
+        return read_catalog()
 
 
-def local_search(query):
-    words = query.casefold().split()
-    rows = local_catalog().values()
-    if not words:
-        return list(rows)
+def local_item(row):
+    # Only decode difficulties and details for the requested page.
+    item = json.loads(row[-1])
+    item["details"] = {int(k):v for k,v in item["details"].items()}
+    return item
+
+
+@lru_cache(maxsize=2)
+def local_matches(words,mode,statuses,sort):
+    mask = 1 << mode if mode is not None else 0
     result = []
-    for item in rows:
-        text = " ".join((item["artist"],item["title"],item["author"],str(item["id"]),
-                         *(d[5] for d in item["diffs"]))).casefold()
-        if all(word in text for word in words):
-            result.append(item)
+    for row in local_catalog().values():
+        status,modes,_,_,_,text,_ = row
+        if (statuses and status not in statuses) or (mask and not modes & mask):
+            continue
+        if not words or all(word in text for word in words):
+            result.append(row)
+    if sort:
+        field,_,direction = sort.partition(":")
+        column = {"play_count":2,"favourite_count":3,"submitted_date":4}[field]
+        result.sort(key=lambda row:row[column],reverse=direction=="desc")
     return result
 
 
-def search_page(params,preferred=0):
+def local_search(query,offset=0,mode=None,statuses=None,sort=None):
+    words = tuple(query[:200].casefold().split())
+    rows = local_matches(words,mode,tuple(statuses or ()),sort)
+    return [local_item(row) for row in rows[offset:offset+LOCAL_SIZE]]
+
+
+def sayobot_path(params,cursor,size=PAGE_SIZE):
+    # Sayobot groups Ranked/Approved and Pending/WIP. The UI filters exact statuses.
+    flags = {-2:16,-1:8,0:8,1:1,2:1,3:2,4:4}
+    statuses = sum({flags[s] for s in params.get("statuses") or ()}) or 31
+    mode = params.get("mode")
+    query = params["query"][:200]
+    # Unranked sets generally need a separate details request for each result.
+    if not statuses & 7:
+        size = SMALL_SIZE
+    options = {0:size,1:cursor,2:4 if query else 1,3:query,5:15 if mode is None else 1<<mode,6:statuses}
+    return "/beatmaplist?"+urlencode(options)
+
+
+def sayobot_set(data,key):
+    row = data["data"]
+    if data["status"]!=0 or int(row["sid"])!=key:
+        raise ValueError("Каталог вернул неожиданный ответ")
+    children = [d for d in row["bid_data"] if int(d["bid"])>0]
+    diffs = [(int(d["mode"]),float(d["star"]),float(row["bpm"]),int(d["length"]),
+              int(d["bid"]),d["version"]) for d in children]
+    details = {int(d["bid"]):(d.get("AR"),d.get("OD"),d.get("CS"),d.get("maxcombo"))
+               for d in children}
+    return dict(id=key, artist=row["artist"], title=row["title"], author=row["creator"],
+                status=row["approved"], diffs=diffs, details=details,
+                plays=sum(d["playcount"] for d in children), favourites=row.get("favourite_count"), submitted="")
+
+
+def sayobot_results(data,params,cursor):
+    if not isinstance(data,dict) or data.get("status")!=0 or not data.get("data"):
+        raise ValueError("Каталог вернул неожиданный ответ")
+    # The list contains only set summaries. Reuse indexed difficulties when possible.
+    catalog = local_catalog()
+    items = {}
+    missing = []
+    for row in data["data"]:
+        key = int(row["sid"])
+        cached = catalog.get(str(key))
+        if cached:
+            items[key] = local_item(cached)
+        else:
+            missing.append(key)
+    if len(missing)>SMALL_SIZE:
+        # Ask the server for a smaller page so its cursor still points to the next set.
+        url = CATALOGS[SAYOBOT]+sayobot_path(params,cursor,SMALL_SIZE)
+        small = catalog_json(url,4)
+        if not isinstance(small,dict) or len(small.get("data") or [])>SMALL_SIZE:
+            raise ValueError("Каталог вернул неожиданный ответ")
+        return sayobot_results(small,params,cursor)
+    if missing:
+        def details(key):
+            url = CATALOGS[SAYOBOT]+f"/v2/beatmapinfo?K={key}"
+            return sayobot_set(catalog_json(url,4),key)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            items.update(zip(missing,pool.map(details,missing)))
+    rows = [dict(items[int(r["sid"])],status=r["approved"],plays=r["play_count"],
+                 favourites=r["favourite_count"]) for r in data["data"]]
+    next_cursor = int(data["endid"])
+    return rows,next_cursor if next_cursor>cursor else 0
+
+
+def search_page(params,preferred=0,cursor=0):
+    if preferred==LOCAL:
+        return local_search(**params),LOCAL,0
     options = {"q": params["query"][:200], "offset": int(params["offset"]), "amount": PAGE_SIZE}
     if params.get("sort"):
         options["sort"] = params["sort"]
@@ -274,6 +362,8 @@ def search_page(params,preferred=0):
     if params.get("mode") is not None:
         options["mode"] = params["mode"]
     def path(index):
+        if index==SAYOBOT:
+            return sayobot_path(params,cursor)
         opts = options.copy()
         if index==SMALL_PAGE:
             opts["amount"] = SMALL_SIZE
@@ -283,11 +373,14 @@ def search_page(params,preferred=0):
             if len(params.get("statuses") or ())>1:
                 opts.pop("status",None)
         return "/search?"+urlencode(opts)
-    def parse(rows):
+    def parse(rows,index):
+        if index==SAYOBOT:
+            return sayobot_results(rows,params,cursor)
         if not isinstance(rows,list):
             raise ValueError("Каталог вернул неожиданный ответ")
-        return [parse_set(row) for row in rows]
-    return catalog_request(path,parse,preferred,search=True)
+        return [parse_set(row) for row in rows],0
+    (rows,next_cursor),index = catalog_request(path,parse,preferred,search=True)
+    return rows,index,next_cursor
 
 
 def search(params):
@@ -295,17 +388,26 @@ def search(params):
 
 
 def get_set(key,preferred=0):
-    if preferred==LOCAL and key in local_catalog():
-        return local_catalog()[key]
-    def parse(row):
+    if preferred==LOCAL:
+        row = local_catalog().get(str(key))
+        if row:
+            return local_item(row)
+    def parse(row,index):
+        if index==SAYOBOT:
+            return sayobot_set(row,key)
         item = parse_set(row)
         if item["id"]!=key:
             raise ValueError("Каталог вернул неожиданный ответ")
         return item
-    return catalog_request(lambda _:f"/s/{int(key)}",parse,preferred)[0]
+    def path(index):
+        return f"/v2/beatmapinfo?K={int(key)}" if index==SAYOBOT else f"/s/{int(key)}"
+    return catalog_request(path,parse,preferred)[0]
 
 
 def parse_set(row):
+    # Mino's legacy endpoint reports mode 0 even for taiko, catch and mania.
+    if "beatmaps" in row:
+        return parse_mino_set(row)
     key = int(row["SetID"])
     children = row.get("ChildrenBeatmaps") or []
     diffs = [(int(d["Mode"]),float(d["DifficultyRating"]),float(d["BPM"]),int(d["TotalLength"]),
@@ -318,6 +420,19 @@ def parse_set(row):
                 status=row["RankedStatus"], diffs=diffs, details=details,
                 plays=sum(plays) if plays and None not in plays else None,
                 favourites=row.get("Favourites"), submitted=(row.get("SubmittedDate") or "")[:10])
+
+
+def parse_mino_set(row):
+    key = int(row["id"])
+    children = [d for d in row["beatmaps"] if not d.get("convert") and d.get("difficulty_rating") is not None
+                and int(d.get("beatmapset_id",key))==key and int(d["id"])>0]
+    diffs = [(int(d["mode_int"]),float(d["difficulty_rating"]),float(d["bpm"]),int(d["total_length"]),
+              int(d["id"]),d["version"]) for d in children]
+    details = {int(d["id"]):(d.get("ar"),d.get("accuracy"),d.get("cs"),d.get("max_combo"))
+               for d in children}
+    return dict(id=key, artist=row["artist"], title=row["title"], author=row["creator"],
+                status=row["ranked"], diffs=diffs, details=details, plays=row.get("play_count"),
+                favourites=row.get("favourite_count"), submitted=(row.get("submitted_date") or "")[:10])
 
 
 VIDEO_EXTENSIONS = (".avi",".mp4",".mkv",".flv",".wmv",".webm",".mov",".mpg",".mpeg")
@@ -380,6 +495,7 @@ def download(key,choices=None,cancel=None,video=False):
 
 
 mirror_lock = threading.Lock()
+mirror_probe = threading.Lock()
 mirror_rates = {}
 mirror_busy = {}
 mirror_retry = {}
@@ -387,15 +503,15 @@ mirror_retry = {}
 
 def mirrors(key, video):
     variant = "full" if video else "novideo"
+    # Break cold-start ties in favour of the CDN with byte ranges and strong ETags.
     return {
-        "Nerinyan": f"https://api.nerinyan.moe/d/{key}" + ("" if video else "?noVideo=true"),
         "Sayobot": f"https://dl.sayobot.cn/beatmaps/download/{variant}/{key}",
+        "Nerinyan": f"https://api.nerinyan.moe/d/{key}" + ("" if video else "?noVideo=true"),
         "osu.direct": f"https://osu.direct/d/{key}",
     }
 
 
 def reserve_mirror(options, video, preferred_name=None):
-    # Sample new sources with real jobs, never download a second copy to benchmark.
     with mirror_lock:
         now = time.monotonic()
         available = [m for m in options if mirror_retry.get(m,0)<=now]
@@ -405,7 +521,7 @@ def reserve_mirror(options, video, preferred_name=None):
             count = mirror_busy.get(m,0)
             rate,stamp = mirror_rates.get(m,(0,0))
             if not rate or now-stamp>600:
-                return float("inf") if not count else 0
+                return 1024**2 if not count else 0
             return rate/(1+count)
         # osu.direct supplies full archives. Prefer native no-video endpoints.
         preferred = [m for m in available if video or m!="osu.direct"]
@@ -415,9 +531,9 @@ def reserve_mirror(options, video, preferred_name=None):
 
 
 def faster_mirror(options, video, current, received, total, started):
-    # Only switch early, when the measured saving covers a fresh VPN handshake.
+    # Only restart if the measured saving covers a new connection.
     elapsed = time.monotonic() - started
-    if elapsed < 1.5 or received < 128*1024 or received*5 > total or received > 1024**2:
+    if elapsed < 1 or received < 64*1024 or received*3 > total or received > 1024**2:
         return None
     rate = received/elapsed
     remaining = (total-received)/rate
@@ -448,19 +564,24 @@ def archive_pool():
 
 
 @contextmanager
-def archive_response(url):
+def archive_response(url, segment=None):
+    headers = {**HEADERS, "Accept-Encoding":"identity"}
+    if segment:
+        start,end,etag = segment
+        headers.update({"Range":f"bytes={start}-{end-1}", "If-Range":etag})
+    timeout = 5 if segment else 12
     # Preserve Windows proxy settings when a system proxy is configured.
     if getproxies().get("https"):
-        with urlopen(Request(url,headers=HEADERS),timeout=12) as response:
-            yield response
+        with urlopen(Request(url,headers=headers),timeout=timeout) as response:
+            yield response,response.geturl()
         return
     with mirror_lock:
         pool = archive_pool()
     for _ in range(6):
         response = pool.request(
-            "GET",url,headers=HEADERS,preload_content=False,redirect=False,
-            retries=urllib3.Retry(total=1,connect=0,read=1,status=0),
-            timeout=urllib3.Timeout(connect=6,read=12))
+            "GET",url,headers=headers,preload_content=False,redirect=False,
+            retries=False if segment else urllib3.Retry(total=1,connect=0,read=1,status=0),
+            timeout=urllib3.Timeout(connect=min(6,timeout),read=timeout))
         try:
             location = response.get_redirect_location()
             if location:
@@ -470,14 +591,121 @@ def archive_response(url):
                 if response.length_remaining is not None and response.length_remaining <= 16384:
                     response.read()
                 continue
-            if response.status != 200:
+            if response.status != (206 if segment else 200):
                 raise HTTPError(url,response.status,response.reason,response.headers,None)
-            yield response
+            yield response,url
             return
         finally:
             response.close()
             response.release_conn()
     raise ValueError("Too many redirects")
+
+
+def retry_after(exc):
+    wait = exc.headers.get("Retry-After","") if exc.headers else ""
+    return max(60,int(wait)) if wait.isdecimal() else 60
+
+
+def sample_mirror(options,video,cancel):
+    # Keep the original stream moving while testing one idle, unmeasured mirror.
+    now = time.monotonic()
+    with mirror_lock:
+        if sum(mirror_busy.values())!=1:
+            return None
+        name = next((m for m in options if (video or m!="osu.direct")
+                     and mirror_retry.get(m,0)<=now and not mirror_busy.get(m)
+                     and (m not in mirror_rates or now-mirror_rates[m][1]>120)),None)
+        if not name or not mirror_probe.acquire(blocking=False):
+            return None
+        url = options[name]
+
+    def measure():
+        try:
+            check_cancel(cancel)
+            with archive_response(url) as (source,_):
+                check_cancel(cancel)
+                start = time.monotonic()
+                sample = source.read(128*1024)
+                elapsed = time.monotonic()-start
+                if len(sample)==128*1024 and sample.startswith(b"PK"):
+                    with mirror_lock:
+                        mirror_rates[name] = (len(sample)/max(.1,elapsed),time.monotonic())
+        except HTTPError as exc:
+            if exc.code==429:
+                with mirror_lock:
+                    mirror_retry[name] = max(mirror_retry.get(name,0),time.monotonic()+retry_after(exc))
+            exc.close()
+        except (OSError,HTTPException,urllib3.exceptions.HTTPError,ValueError):
+            pass
+        finally:
+            mirror_probe.release()
+
+    thread = threading.Thread(target=measure,daemon=True)
+    thread.start()
+    return thread
+
+
+def parallel_tail(key, cancel, name, url, response, file, total, rate):
+    # Keep the original stream open for recovery. Give it a head start of one
+    # second's worth of bytes while two new connections negotiate TLS.
+    start = file.tell()
+    part = (total-start-int(rate))//3
+    bounds = (start,total-2*part,total-part,total)
+    etag = response.headers["ETag"]
+    received = [0,0,0]
+    lock = threading.Lock()
+    failed = threading.Event()
+    file.flush()
+
+    def copy_part(index,source,dest):
+        while dest.tell()<bounds[index+1] and not failed.is_set():
+            check_cancel(cancel)
+            chunk = source.read(min(65536,bounds[index+1]-dest.tell()))
+            if not chunk:
+                raise ValueError("Загрузка прервалась")
+            dest.write(chunk)
+            with lock:
+                received[index] += len(chunk)
+                progress[key] = (start+sum(received),total)
+
+    def tail(index):
+        left,right = bounds[index:index+2]
+        if failed.is_set():
+            return
+        try:
+            check_cancel(cancel)
+            with archive_response(url,(left,right,etag)) as (source,_):
+                if (source.status!=206 or source.headers.get("ETag")!=etag
+                        or source.headers.get("Content-Range")!=f"bytes {left}-{right-1}/{total}"
+                        or source.headers.get("Content-Encoding","identity")!="identity"):
+                    failed.set()
+                    return
+                with open(file.name,"r+b") as dest:
+                    dest.seek(left)
+                    copy_part(index,source,dest)
+        except InterruptedError:
+            raise
+        except HTTPError as exc:
+            failed.set()
+            if exc.code==429:
+                with mirror_lock:
+                    mirror_retry[name] = max(mirror_retry.get(name,0),time.monotonic()+retry_after(exc))
+            exc.close()
+        except (OSError,HTTPException,urllib3.exceptions.HTTPError,ValueError):
+            failed.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        parts = [pool.submit(tail,i) for i in (1,2)]
+        copy_part(0,response,file)
+        for job in parts:
+            job.result()
+    if failed.is_set():
+        # Keep all contiguous bytes already received on the original connection.
+        file.truncate()
+        progress[key] = (file.tell(),total)
+        return False
+    file.seek(total)
+    return True
 
 
 def fetch_archive(key, choices, video, cancel, temp, subset, target):
@@ -500,9 +728,18 @@ def fetch_archive(key, choices, video, cancel, temp, subset, target):
         url = options.pop(name)
         try:
             start = time.monotonic()
-            with archive_response(url) as response, temp.open("wb") as file:
+            with archive_response(url) as (response,source_url), temp.open("wb") as file:
                 total = int(response.headers.get("Content-Length",0))
+                if total>1024**3:
+                    raise ValueError("Архив превышает 1 ГБ")
+                etag = response.headers.get("ETag","")
+                can_split = (source_url.startswith("https://")
+                             and response.headers.get("Accept-Ranges","").lower()=="bytes"
+                             and response.headers.get("Content-Encoding","identity")=="identity"
+                             and etag.startswith('"') and etag.endswith('"'))
                 started_at[key] = time.monotonic()
+                probe = None
+                sampled = False
                 while chunk := response.read(65536):
                     check_cancel(cancel)
                     if not file.tell() and not chunk.startswith(b"PK"):
@@ -518,6 +755,26 @@ def fetch_archive(key, choices, video, cancel, temp, subset, target):
                             fallback = {name:url}
                             switched = True
                             break
+                    elapsed = time.monotonic()-started_at[key]
+                    remaining = total-file.tell()
+                    if elapsed<.6 or remaining<768*1024:
+                        continue
+                    rate = file.tell()/elapsed
+                    if (not sampled and not switched and options and rate<256*1024
+                            and remaining>15*rate and file.tell()*5<total):
+                        sampled = True
+                        probe = sample_mirror(options,video,cancel)
+                        probe_started = time.monotonic()
+                    if probe and probe.is_alive() and time.monotonic()-probe_started<3.5:
+                        continue
+                    # The time left matters more than archive size on slow links.
+                    if can_split and file.tell()>=128*1024 and remaining>=7*rate:
+                        with mirror_lock:
+                            alone = sum(mirror_busy.values())==1
+                        if alone:
+                            can_split = False
+                            if parallel_tail(key,cancel,name,source_url,response,file,total,rate):
+                                break
                 if preferred_name:
                     continue
                 size = file.tell()
@@ -547,8 +804,7 @@ def fetch_archive(key, choices, video, cancel, temp, subset, target):
             cooldown = 20
             if isinstance(exc,HTTPError):
                 if exc.code==429:
-                    wait = exc.headers.get("Retry-After","") if exc.headers else ""
-                    cooldown = max(60,int(wait)) if wait.isdecimal() else 60
+                    cooldown = retry_after(exc)
                 elif exc.code==404:
                     cooldown = 0
                 exc.close()

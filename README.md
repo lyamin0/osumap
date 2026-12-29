@@ -22,7 +22,7 @@
 
 ## Get started
 
-> **Using osumap in Russia?** A VPN may speed up searches and downloads. If a request times out, enable your VPN and try again.
+> Search works offline. Downloading new maps requires access to at least one mirror.
 
 1. [Download osumap-Setup.exe](https://github.com/lyamin0/osumap/releases/latest/download/osumap-Setup.exe) and choose an installation folder. The wizard offers a desktop shortcut. Python is included. You need **osu!stable** installed on Windows.
 2. Let osumap scan your Songs folder. If it cannot find the game, go to **Browse → Filters → osu! folder** and select the folder containing `osu!.exe`.
@@ -37,11 +37,11 @@
 | In Browse | In Farm |
 | --- | --- |
 | [![Browse filters and most-played results](docs/browse.png)](docs/browse.png) | [![Farm with PP, stars, BPM and length filters](docs/farm.png)](docs/farm.png) |
-| Filter by mode, status, stars, BPM and length. Click a star rating for AR, OD, CS and max combo. | Compare osu!standard difficulties by mods, length and estimated PP. Click **PP 99%** to reverse the sort order. |
+| Filter by mode, status, stars, BPM and length. Click a star rating for AR, OD, CS and max combo. | Compare osu!standard difficulties by mods, length and estimated PP. Click **PP 99%** or **Passes** to sort. Click again to reverse the order. |
 
 The Farm tab has its own **Hide installed** filter. It is independent from Browse and remembers its setting between launches.
 
-Enter length as `1:30` or `90` seconds. PP values are estimates for a 99% full combo. Browse uses no mods. Farm uses the mods shown in each row.
+Type `1 30` for `1:30`, or enter `90` seconds. Numeric filters apply automatically when you pause typing. PP values are estimates for a 99% full combo. Browse uses no mods. Farm uses the mods shown in each row.
 
 ## Automatic collections
 
@@ -58,10 +58,10 @@ When you upgrade from 1.0.4, osumap matches your download history against `Songs
 
 ## Downloads and storage
 
-- **Downloads** run up to three sets at a time. osumap compares mirror speeds and can switch early in a slow download when another mirror is likely to finish sooner.
+- **Downloads** run up to three sets at a time. For a single slow download, osumap can sample 128 KiB from another mirror and switch if it is faster. When enough time remains, osumap can use three connections even for archives under 4 MiB if the mirror supports byte ranges and provides a strong ETag.
 - **Farm** caches the list for 24 hours. If the server is unavailable, you can browse the last saved copy. Downloads still require an internet connection.
 - **Quick import** imports only the difficulty shown on that row. For multiple difficulties, use **Download and import** in the sidebar. Farm ratings include the listed mods. Enable those mods in osu! to compare ratings.
-- **Backup search** retries smaller pages and then [Mino](https://catboy.best/), which sorts the loaded results. If neither service responds, search continues in a bundled snapshot of 2,000 popular sets from [osu.direct](https://osu.direct/). Choose **Retry search** to reconnect. Downloads still require a connection to the mirror.
+- **Backup search** tries [Sayobot](https://osu.sayobot.cn/) and [Mino](https://catboy.best/) if [osu.direct](https://osu.direct/) fails, then retries with a smaller page. If the servers fail, search continues in a bundled snapshot with over 62,000 sets, including Ranked, Approved, Qualified and Loved. Search covers tags, titles, creators and difficulty names. Each new search tries the servers again.
 - **Queue** shows progress, speed and time remaining. Pause, cancel all, or retry failed downloads. **History** stores up to 5,000 import records.
 - **Video** is off by default. The mirror supplies a full set, then osumap keeps the selected difficulties and shared resources for import.
 - **Local files** live in `%USERPROFILE%\Downloads\osumap` during import. osumap removes the archive once extraction into Songs is verified. Queue and history are stored in `%LOCALAPPDATA%\osumap\queue.sqlite`.

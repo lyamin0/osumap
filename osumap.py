@@ -20,7 +20,7 @@ from language import tr
 from datetime import datetime
 from PySide6.QtWidgets import QMenu, QWidgetAction
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 VPN_HINT = "Если вы в России, попробуйте включить VPN и повторить попытку."
 
 
@@ -34,6 +34,7 @@ SORT_OPTIONS = [
 ]
 # Keep existing indices stable for previously saved settings.
 HEADER_SORTS = {3: (1, 2), 4: (4, 8), 5: (5, 9), 6: (6, 7)}
+FARM_SORTS = {3:"pp",8:"passes"}
 CATALOG_SORTS = {
     4: "play_count:desc", 8: "play_count:asc",
     5: "favourite_count:desc", 9: "favourite_count:asc",
@@ -274,6 +275,17 @@ def duration_text(value):
     return f"{value//60}:{value%60:02}"
 
 
+def live_filters(parent,fields,changed):
+    timer = QTimer(parent)
+    timer.setSingleShot(True)
+    timer.setInterval(250)
+    timer.timeout.connect(changed)
+    for field in fields:
+        field.lineEdit().textEdited.connect(lambda _:timer.start())
+        field.editingFinished.connect(timer.stop)
+        field.editingFinished.connect(changed)
+
+
 class DurationBox(QSpinBox):
     def __init__(self,upper=False):
         super().__init__()
@@ -282,8 +294,7 @@ class DurationBox(QSpinBox):
         self.setSingleStep(5)
         self.setButtonSymbols(QSpinBox.NoButtons)
         self.setAlignment(ALIGN)
-        self.setKeyboardTracking(False)
-        self.setToolTip(tr("Минуты:секунды или секунды. ∞ — без ограничения."))
+        self.setToolTip(tr("Введите 5 10 или 5:10 для 5 минут 10 секунд. ∞ — без ограничения."))
 
     def textFromValue(self,value):
         return "∞" if value==self.maximum() else duration_text(value)
@@ -296,6 +307,7 @@ class DurationBox(QSpinBox):
 
     def validate(self,text,pos):
         from PySide6.QtGui import QValidator
+        text = text.replace(" ",":")
         if text=="∞" or (text.isdecimal() and len(text)<=5 and int(text)<=self.maximum()):
             return QValidator.Acceptable,text,pos
         minutes,sep,seconds = text.partition(":")
@@ -331,12 +343,12 @@ class FarmRanges(QFrame):
                     field = number(limit,limit if upper else 0,key=="stars",upper)
                 field.setFixedWidth(72)
                 field.setAccessibleName(title+(" max" if upper else " min"))
-                field.editingFinished.connect(changed)
                 layout.addWidget(field)
                 pair.append(field)
             layout.addStretch()
             self.fields[key] = pair
             self.groups.append(group)
+        live_filters(self,(field for pair in self.fields.values() for field in pair),changed)
         self.reset = button(tr("Сбросить"),reset,"link")
         self.columns = 0
         self.arrange(2)
@@ -375,12 +387,13 @@ class Songs(QAbstractTableModel):
 
     def headerData(self,col,orientation,role):
         if orientation==Qt.Horizontal and not self.basket and self.owner.tab==3:
-            if col==3 and role==Qt.ToolTipRole:
-                return tr("Сортировать по PP")
+            if col in FARM_SORTS and role==Qt.ToolTipRole:
+                return tr("Сортировать по PP") if col==3 else tr("Сортировать по числу проходов")
             if role==Qt.DisplayRole:
-                arrow = {0:"",1:" ↑",-1:" ↓"}[self.owner.farm_order]
-                return ["","",tr("Карта"),"PP 99%"+arrow,tr("Моды"),tr("Длина"),
-                        tr("Звёзды"),"BPM",tr("Проходы"),"",""][col]
+                order = self.owner.farm_order
+                arrow = (" ↓" if order<0 else " ↑") if order and abs(order)==col else ""
+                return ["","",tr("Карта"),"PP 99%",tr("Моды"),tr("Длина"),
+                        tr("Звёзды"),"BPM",tr("Проходы"),"",""][col]+arrow
         title = self.headers[col] if orientation==Qt.Horizontal and col<len(self.headers) else ""
         if self.compact and not self.queue:
             title = {2:tr("Карта"),3:tr("Звёзды"),5:tr("Избранное"),6:tr("Дата")}.get(col,title)
@@ -824,7 +837,7 @@ class Window(QMainWindow):
         self.popular = False
         self.catalog_sort = None
         self.catalog_index = 0
-        self.offline_until = 0
+        self.sayobot_cursor = 0
         self.catalog_error = ""
         self.catalog_filters = None
         self.generation = 0
@@ -1053,12 +1066,10 @@ class Window(QMainWindow):
             column.addWidget(slider)
             for field in fields:
                 field.setFixedWidth(64)
-                field.editingFinished.connect(self.change_filters)
         self.min_plays.setFixedWidth(105)
         self.min_days.setFixedWidth(76)
         row(layout,label(tr("Игр от"),"sub"),self.min_plays,label(tr("Дней от"),"sub"),self.min_days,None)
-        self.min_plays.editingFinished.connect(self.change_filters)
-        self.min_days.editingFinished.connect(self.change_filters)
+        live_filters(self.panel,(*self.duration,*self.stars,*self.bpm,self.min_plays,self.min_days),self.change_filters)
         self.reset = button(tr("Сбросить"),self.reset_filters,"link")
         self.method = combo([tr("Случайный добор"),tr("Добор по порядку")])
         self.top_method = label(tr("Добор по числу игр"),"sub")
@@ -1417,13 +1428,13 @@ class Window(QMainWindow):
         self.ensure_results()
 
     def header_hover(self,column):
-        sortable = (column in HEADER_SORTS and self.tab==0) or (column==3 and self.tab==3)
+        sortable = (column in HEADER_SORTS and self.tab==0) or (column in FARM_SORTS and self.tab==3)
         cursor = Qt.PointingHandCursor if sortable and not self.target else Qt.ArrowCursor
         self.table.horizontalHeader().viewport().setCursor(cursor)
 
     def header_clicked(self,column):
-        if column==3 and self.tab==3:
-            self.farm_order = 1 if self.farm_order==-1 else -1
+        if column in FARM_SORTS and self.tab==3:
+            self.farm_order = column if self.farm_order==-column else -column
             self.filter_farm()
             self.table.scrollToTop()
         elif column in HEADER_SORTS and self.tab==0 and not self.target:
@@ -1574,6 +1585,7 @@ class Window(QMainWindow):
         self.catalog_filters = self.search_filters()
         self.query = self.input.text().strip()
         self.offset = 0
+        self.sayobot_cursor = 0
         self.batch_start = 0
         self.goal = SEARCH_BATCH
         self.failed = False
@@ -1582,24 +1594,28 @@ class Window(QMainWindow):
         self.catalog.clear()
         self.filtered.clear()
         self.exhausted = False
-        if time.monotonic()<self.offline_until:
-            self.use_local_catalog(self.catalog_error)
-            return
         self.render()
         self.load()
+
+    def search_params(self):
+        return dict(query=self.query,offset=self.offset,sort=self.catalog_sort,**self.catalog_filters)
 
     def preview_local(self):
         if not self.busy or self.offset or self.target or self.tab!=0:
             return
-        try:
-            self.preview = {m["id"]:m for m in e.local_search(self.query)}
-        except (OSError,ValueError,KeyError,EOFError):
-            return
-        self.filter()
-        if self.filtered:
-            self.render()
-        else:
-            self.preview = None
+        generation = self.generation
+        params = self.search_params()
+        def done(rows,error):
+            if (error or generation!=self.generation or not self.busy or self.offset
+                    or self.catalog_index==e.LOCAL or self.target or self.tab!=0):
+                return
+            self.preview = {m["id"]:m for m in rows}
+            self.filter()
+            if self.filtered:
+                self.render()
+            else:
+                self.preview = None
+        self.background(lambda:e.local_search(**params),done)
 
     def load_more(self):
         self.batch_start = self.offset
@@ -1637,24 +1653,21 @@ class Window(QMainWindow):
 
     def search_timed_out(self):
         self.generation += 1
-        self.offline_until = time.monotonic()+180
         self.use_local_catalog(tr("Время ожидания истекло."))
 
     def use_local_catalog(self,reason):
         self.search_timeout.stop()
         self.fetch_timer.stop()
         self.catalog_error = reason
-        try:
-            rows = e.local_search(self.query)
-        except (OSError,ValueError,KeyError,EOFError):
-            self.received(None,e.CATALOG_ERROR)
-            return
+        self.preview_timer.stop()
+        # Local results have a different order. Restart paging and merge by set ID.
+        self.offset = self.batch_start = 0
         self.catalog_index = e.LOCAL
-        self.received(rows,None)
+        self.busy = False
+        self.load()
 
     def retry_loading(self):
         if self.catalog_index==e.LOCAL:
-            self.offline_until = 0
             self.start_search()
             return
         self.failed = False
@@ -1666,26 +1679,30 @@ class Window(QMainWindow):
         self.busy = True
         self.failed = False
         self.fetch_timer.stop()
-        self.search_timeout.start(18000)
-        if not self.offset and not self.target:
-            self.preview_timer.start(600)
+        if self.catalog_index!=e.LOCAL:
+            self.search_timeout.start(14000)
+            if not self.offset and not self.target:
+                self.preview_timer.start(600)
         self.table.viewport().update()
         if self.tab==0:
             self.message.setText(tr("Загружаю результаты…") if self.filtered else "")
         self.update_buttons()
-        params = dict(query=self.query,offset=self.offset,sort=self.catalog_sort,**self.catalog_filters)
+        params = self.search_params()
         generation = self.generation
         preferred = self.catalog_index
+        cursor = self.sayobot_cursor
         def done(result,error):
             if generation!=self.generation:
                 return
             if error:
-                self.offline_until = time.monotonic()+180
-                self.use_local_catalog(error)
+                if preferred==e.LOCAL:
+                    self.received(None,e.CATALOG_ERROR)
+                else:
+                    self.use_local_catalog(error)
                 return
-            rows,self.catalog_index = result
+            rows,self.catalog_index,self.sayobot_cursor = result
             self.received(rows,None)
-        self.background(lambda:e.search_page(params,preferred),done)
+        self.background(lambda:e.search_page(params,preferred,cursor),done)
 
     def received(self,data,error):
         self.preview_timer.stop()
@@ -1699,11 +1716,19 @@ class Window(QMainWindow):
             if self.tab==0:
                 self.message.setText(tr("Ошибка поиска. ") + tr(error)[:95])
         else:
-            before = len(self.catalog)
-            self.catalog.update((m["id"],m) for m in data)
             self.offset += len(data)
-            page_size = e.SMALL_SIZE if self.catalog_index==e.SMALL_PAGE else e.PAGE_SIZE
-            self.exhausted = self.catalog_index==e.LOCAL or len(data)<page_size or len(self.catalog)==before
+            if self.catalog_index==e.LOCAL:
+                for item in data:
+                    self.catalog.setdefault(item["id"],item)
+                self.exhausted = len(data)<e.LOCAL_SIZE
+            else:
+                before = len(self.catalog)
+                self.catalog.update((m["id"],m) for m in data)
+                if self.catalog_index==e.SAYOBOT:
+                    self.exhausted = not self.sayobot_cursor
+                else:
+                    page_size = e.SMALL_SIZE if self.catalog_index==e.SMALL_PAGE else e.PAGE_SIZE
+                    self.exhausted = len(data)<page_size or len(self.catalog)==before
             self.filter()
             if self.tab==0:
                 self.message.clear()
@@ -1812,7 +1837,7 @@ class Window(QMainWindow):
 
     def update_connection_hint(self):
         prefix = ""
-        if self.tab==0 and (self.failed or self.catalog_index in (1,e.LOCAL)):
+        if self.tab==0 and self.failed:
             prefix = tr("Основной каталог недоступен.")
         elif self.tab==3 and self.farm is None and not self.farm_loading:
             prefix = tr("Не удалось загрузить фарм-карты.")
@@ -1929,15 +1954,15 @@ class Window(QMainWindow):
         if self.tab==3:
             self.farm_label.setText(tr("Фарм"))
         if self.tab==0:
-            suffix = {1:tr(" · Резервный каталог"),e.LOCAL:tr(" · Локальный каталог")}.get(self.catalog_index,"")
+            suffix = {1:" · Mino",e.SAYOBOT:" · Sayobot",e.LOCAL:tr(" · Локальный каталог")}.get(self.catalog_index,"")
             if self.preview is not None:
                 self.hint.setText(fmt(len(data))+tr(" · Локально, ищу онлайн…"))
             else:
                 self.hint.setText(f"{fmt(len(data))} / {fmt(len(self.catalog))}"+suffix)
             if self.catalog_index==e.LOCAL:
-                self.hint.setToolTip(tr("Онлайн-поиск недоступен. Поиск по 2 000 популярным наборам.")+"\n"+self.catalog_error)
+                self.hint.setToolTip(tr("Онлайн-поиск недоступен. Ищу по встроенному каталогу, включая теги.")+"\n"+self.catalog_error)
             else:
-                self.hint.setToolTip(tr("Сортировка среди загруженных карт") if self.catalog_index==1 else "")
+                self.hint.setToolTip(tr("Сортировка среди загруженных карт") if self.catalog_index in (1,e.SAYOBOT) else "")
         else:
             self.hint.setText(fmt(len(data)))
         self.visible = data
@@ -2130,7 +2155,8 @@ class Window(QMainWindow):
                           and all(lo<=m[key]<=hi for key,(lo,hi) in bounds.items())
                           and (not query or query in (m["artist"]+" "+m["title"]+" "+m["version"]).casefold())]
         if self.farm_order:
-            self.farm_rows.sort(key=lambda m:m["pp"],reverse=self.farm_order<0)
+            field = FARM_SORTS[abs(self.farm_order)]
+            self.farm_rows.sort(key=lambda m:m[field],reverse=self.farm_order<0)
         if self.tab==3:
             self.message.clear()
             self.render()
